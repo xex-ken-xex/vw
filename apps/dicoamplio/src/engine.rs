@@ -3,6 +3,7 @@
 
 use crate::charset::{is_multi_iso2022, scs_values, Charset, Iso2022};
 use crate::config::{Config, CsvEncoding, Level, RuleSpec, UidMode};
+use crate::dose::{self, Concept};
 use crate::store;
 use crate::template::{Template, Vars};
 use crate::tree::{self, Place, SourceTree};
@@ -15,7 +16,7 @@ use dicom_dictionary_std::{tags, StandardDataDictionary};
 use dicom_encoding::text::{SpecificCharacterSet, TextCodec};
 use dicom_object::{open_file, InMemDicomObject};
 use rayon::prelude::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -50,11 +51,41 @@ const UID_TAGS: &[(Tag, UidLevel)] = &[
     (tags::FRAME_OF_REFERENCE_UID, UidLevel::Frame),
     (Tag(0x3006, 0x0024), UidLevel::Frame), // ReferencedFrameOfReferenceUID
     (Tag(0x0020, 0x0200), UidLevel::Frame), // SynchronizationFrameOfReferenceUID
+    // 照射(投与)イベントは、シリーズの複製ごとに 1 組にする。CT の r 番目の複製と線量 SR の r 番目の
+    // 複製が同じイベントを指す。検査の単位にすると、同じ検査の中でシリーズを増やした複製どうしが
+    // 同じイベントの UID を持ち、どの画像の線量か区別できなくなるため
+    (dose::IRRADIATION_EVENT_UID, UidLevel::Series),
+    (dose::RADIOPHARMACEUTICAL_EVENT_UID, UidLevel::Series),
 ];
 
+/// 規則が書き換えるもの。ヘッダのタグか、線量 SR の中の項目。
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum Key {
+    Tag(Tag),
+    Item(Concept),
+}
+
+impl Key {
+    pub fn tag(&self) -> Option<Tag> {
+        match self {
+            Key::Tag(t) => Some(*t),
+            Key::Item(_) => None,
+        }
+    }
+}
+
+impl std::fmt::Display for Key {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Key::Tag(t) => write!(f, "{t}"),
+            Key::Item(c) => write!(f, "{c}"),
+        }
+    }
+}
+
 /// 規則の値に使える整数の変数。小文字は複製の番号、大文字は元の木での番号。
-pub const BUILTIN_VARS: [&str; 14] = [
-    "p", "p1", "P", "s", "s1", "S", "r", "r1", "R", "i", "i1", "I", "n", "inst",
+pub const BUILTIN_VARS: [&str; 15] = [
+    "p", "p1", "P", "s", "s1", "S", "r", "r1", "R", "i", "i1", "I", "n", "inst", "E",
 ];
 
 /// 元ファイルの値をそのまま使う文字列の変数(レベルの粗い順)。
@@ -134,6 +165,8 @@ pub fn vars_for(level: Level) -> Vec<&'static str> {
         Level::Patient => 3,
         Level::Study => 6,
         Level::Series => 9,
+        // 照射イベントは検査の中のもので、元のシリーズ(R)とは別の木なので R を除く
+        Level::Event => return vec!["p", "p1", "P", "s", "s1", "S", "r", "r1", "E"],
         Level::Image => 14,
     };
     // BUILTIN_VARS は患者 → 検査 → シリーズ → 画像の順に並べてある
@@ -144,7 +177,7 @@ pub fn vars_for(level: Level) -> Vec<&'static str> {
 pub fn src_vars_for(level: Level) -> Vec<&'static str> {
     let upto = match level {
         Level::Patient => 4,
-        Level::Study => 6,
+        Level::Study | Level::Event => 6,
         Level::Series | Level::Image => 9,
     };
     SRC_VARS[..upto].to_vec()
@@ -204,7 +237,7 @@ fn is_text_vr(vr: VR) -> bool {
 pub const CANCELLED: &str = "中断した";
 
 struct Rule {
-    tag: Tag,
+    key: Key,
     name: String,
     /// 辞書で決まらないタグで、元ファイルにもないときは None
     vr: Option<VR>,
@@ -217,6 +250,11 @@ struct Rule {
 }
 
 impl Rule {
+    /// ヘッダのタグの規則で、照射イベントのレベルでないもの(画像ごとの普通の書き換えで当てる)
+    fn plain_tag(&self) -> Option<Tag> {
+        self.key.tag().filter(|_| self.level != Level::Event)
+    }
+
     /// 値の欄が空。元ファイルにない要素も空で作る
     fn creates_empty(&self) -> bool {
         self.value.is_empty()
@@ -232,6 +270,10 @@ struct Prepared {
     keep_check: Option<(String, Option<SpecificCharacterSet>)>,
     src_inst_no: i64,
     path: PathBuf,
+    /// 線量 SR(中身の木がある)
+    is_report: bool,
+    /// ヘッダの最上位にある、ただ 1 つの照射イベントの UID(元の値)
+    sole_event: Option<String>,
 }
 
 /// 1 つのアソシエーションで送るまとまり。
@@ -367,7 +409,7 @@ pub const ASSIGN_LABELS: usize = 6;
 
 /// 画面に出す、規則 1 本ぶんの見本。
 pub struct PreviewRow {
-    pub key: Tag,
+    pub key: Key,
     pub tag: String,
     pub name: String,
     pub level: Level,
@@ -417,7 +459,7 @@ impl Engine {
                 ),
             };
             let r = parse_rule(s, own.or_else(|| global.clone()))?;
-            rules.retain(|x| x.tag != r.tag);
+            rules.retain(|x| x.key != r.key);
             rules.push(r);
         }
         let (csv_columns, csv_rows) = global
@@ -491,6 +533,7 @@ impl Engine {
             ("I", place.image as i64),
             ("n", self.serial(ix, place.ordinal) as i64 + 1),
             ("inst", src_inst_no + ix.i as i64 * 10000),
+            ("E", place.event as i64),
         ]
         .into_iter()
         .chain(NOW_INT_VARS.into_iter().zip(self.now.parts))
@@ -584,14 +627,24 @@ impl Engine {
                     .map_err(|e| format!("{e:#}"));
                 let vr = r.vr;
                 let mut warnings = Vec::new();
-                if r.level > standard_level(r.tag) {
-                    warnings.push(format!(
-                        "標準では{}レベルのタグ。{}レベルにすると、同じ{}の中で値がばらつく",
-                        standard_level(r.tag).label(),
-                        r.level.label(),
-                        standard_level(r.tag).label()
-                    ));
+                if let Some(tag) = r.key.tag() {
+                    let std = standard_level(tag);
+                    if r.level > std {
+                        warnings.push(format!(
+                            "標準では{}レベルのタグ。{}レベルにすると、同じ{}の中で値がばらつく",
+                            std.label(),
+                            r.level.label(),
+                            std.label()
+                        ));
+                    }
+                    if r.level == Level::Event && std < Level::Image {
+                        warnings.push(format!(
+                            "{}レベルのタグを照射イベントのレベルにすると、イベントの UID が 1 つの画像だけに書く",
+                            std.label()
+                        ));
+                    }
                 }
+
                 let mut encoded = None;
                 if let (Ok(v), Some(vr)) = (&value, vr) {
                     warnings.extend(check_value(vr, v));
@@ -603,13 +656,15 @@ impl Engine {
                     }
                 }
                 PreviewRow {
-                    key: r.tag,
-                    tag: r.tag.to_string(),
+                    key: r.key.clone(),
+                    tag: r.key.to_string(),
                     name: r.name.clone(),
                     level: r.level,
-                    vr: vr
-                        .map(|v| v.to_string().to_string())
-                        .unwrap_or_else(|| "?".into()),
+                    vr: match (&r.key, vr) {
+                        (Key::Item(_), _) => "SR".into(),
+                        (_, Some(v)) => v.to_string().to_string(),
+                        (_, None) => "?".into(),
+                    },
                     value,
                     encoded,
                     creates_empty: r.creates_empty(),
@@ -627,7 +682,7 @@ impl Engine {
     /// タグに規則があれば、`ix` の複製(元の木では `place`)での値。なければ None(元ファイルの値のまま)。
     /// 画面が複製後の木のラベル(患者 ID・名前・検査の説明など)を出すのに使う。
     pub fn render_rule(&self, tag: Tag, ix: Idx, place: &Place) -> Option<Result<String, String>> {
-        let r = self.rules.iter().find(|r| r.tag == tag)?;
+        let r = self.rules.iter().find(|r| r.key == Key::Tag(tag))?;
         let ints = self.ints(ix, place, 1);
         let strs = self.strs(place);
         Some(
@@ -637,8 +692,8 @@ impl Engine {
     }
 
     /// タグの規則が CSV を読むなら、CSV の各行をどの複製(そのレベルの単位)が読むか。
-    pub fn csv_assignment(&self, tag: Tag, tree: &SourceTree) -> Option<CsvAssignment> {
-        let rule = self.rules.iter().find(|r| r.tag == tag)?;
+    pub fn csv_assignment(&self, key: &Key, tree: &SourceTree) -> Option<CsvAssignment> {
+        let rule = self.rules.iter().find(|r| r.key == *key)?;
         let table = rule.table.as_deref()?;
         if !rule.tpl.uses_csv(&table.columns) || table.rows.is_empty() {
             return None;
@@ -682,6 +737,7 @@ impl Engine {
             Level::Patient => c.patients,
             Level::Study => c.studies,
             Level::Series => c.series,
+            Level::Event => c.events,
             Level::Image => c.images,
         };
         Some(CsvAssignment {
@@ -698,10 +754,18 @@ impl Engine {
         &'a self,
         level: Level,
         tree: &'a SourceTree,
-    ) -> impl Iterator<Item = (Idx, Place)> + 'a {
+    ) -> Box<dyn Iterator<Item = (Idx, Place)> + 'a> {
+        if level == Level::Event {
+            return Box::new(self.event_units(tree));
+        }
         let c = &self.cfg;
         let (np, ns, nr, ni) = (c.patients, c.studies, c.series, c.images);
-        let depth = level as usize;
+        let depth = match level {
+            Level::Patient => 0,
+            Level::Study => 1,
+            Level::Series => 2,
+            _ => 3,
+        };
         let copies = move |p: u32| {
             (0..if depth >= 1 { ns } else { 1 }).flat_map(move |s| {
                 (0..if depth >= 2 { nr } else { 1 }).flat_map(move |r| {
@@ -709,7 +773,7 @@ impl Engine {
                 })
             })
         };
-        tree.patients.iter().enumerate().flat_map(move |(pi, pt)| {
+        Box::new(tree.patients.iter().enumerate().flat_map(move |(pi, pt)| {
             let sources: Vec<Place> = match level {
                 Level::Patient => tree.place_of(pi, 0, 0).into_iter().collect(),
                 _ => pt
@@ -743,6 +807,36 @@ impl Engine {
                     copies(p).map(move |ix| (ix, place.clone()))
                 })
             })
+        }))
+    }
+
+    /// 照射イベントの単位を unit_index の順に。検査ごとに、元のイベント → 患者・検査・シリーズの複製の順。
+    fn event_units<'a>(&'a self, tree: &'a SourceTree) -> impl Iterator<Item = (Idx, Place)> + 'a {
+        let c = &self.cfg;
+        let (np, ns, nr) = (c.patients, c.studies, c.series);
+        let mut studies: Vec<Place> = tree
+            .patients
+            .iter()
+            .enumerate()
+            .flat_map(|(pi, pt)| {
+                (0..pt.studies.len()).filter_map(move |si| tree.place_of(pi, si, 0))
+            })
+            .collect();
+        studies.sort_by_key(|p| p.study_ordinal);
+        studies.into_iter().flat_map(move |place| {
+            (0..place.events.len()).flat_map(move |e| {
+                let place = Place {
+                    event: e,
+                    ..place.clone()
+                };
+                (0..np).flat_map(move |p| {
+                    let place = place.clone();
+                    (0..ns).flat_map(move |s| {
+                        let place = place.clone();
+                        (0..nr).map(move |r| (Idx { p, s, r, i: 0 }, place.clone()))
+                    })
+                })
+            })
         })
     }
 
@@ -756,7 +850,9 @@ impl Engine {
         if level >= Level::Study {
             parts.push(format!("S{} s{}", place.study, ix.s));
         }
-        if level >= Level::Series {
+        if level == Level::Event {
+            parts.push(format!("r{} E{}", ix.r, place.event));
+        } else if level >= Level::Series {
             parts.push(format!("R{} r{}", place.series, ix.r));
         }
         if level >= Level::Image {
@@ -770,7 +866,7 @@ impl Engine {
     pub fn instance_number_is_default(&self) -> bool {
         self.rules
             .iter()
-            .find(|r| r.tag == tags::INSTANCE_NUMBER)
+            .find(|r| r.key == Key::Tag(tags::INSTANCE_NUMBER))
             .is_some_and(|r| r.value == "%(inst)d")
     }
 
@@ -799,6 +895,11 @@ impl Engine {
             Level::Study => (place.study_ordinal * np + ix.p as u64) * ns + ix.s as u64,
             Level::Series => {
                 ((place.series_ordinal * np + ix.p as u64) * ns + ix.s as u64) * nr + ix.r as u64
+            }
+            Level::Event => {
+                (((place.event_base + place.event as u64) * np + ix.p as u64) * ns + ix.s as u64)
+                    * nr
+                    + ix.r as u64
             }
             Level::Image => self.serial(ix, place.ordinal),
         }
@@ -1330,9 +1431,9 @@ impl Engine {
                 };
                 let text = self
                     .render(rule, Idx::default(), &place, &ints, &strs, row)
-                    .with_context(|| format!("{} {}: {origin}", rule.name, rule.tag))?;
+                    .with_context(|| format!("{} {}: {origin}", rule.name, rule.key))?;
                 check_writable(vr, &text, flavor.as_ref())
-                    .with_context(|| format!("{} {}: {origin}: `{text}`", rule.name, rule.tag))?;
+                    .with_context(|| format!("{} {}: {origin}: `{text}`", rule.name, rule.key))?;
             }
         }
         Ok(())
@@ -1419,9 +1520,11 @@ impl Engine {
         if let (Some(f), Charset::Iso2022jp) = (&flavor, c.charset) {
             reencode_existing(&mut src, f).with_context(|| path.display().to_string())?;
         }
-        for rule in &self.rules {
-            ensure_private_creator(&mut src, rule.tag);
+        for tag in self.rules.iter().filter_map(|r| r.key.tag()) {
+            ensure_private_creator(&mut src, tag);
         }
+        let is_report = src.get(dose::CONTENT_SEQUENCE).is_some();
+        let sole_event = dose::sole_irradiation_event(&src);
         let src_inst_no: i64 = src
             .get(tags::INSTANCE_NUMBER)
             .and_then(|e| e.to_str().ok())
@@ -1433,6 +1536,8 @@ impl Engine {
             keep_check,
             src_inst_no,
             path: path.to_path_buf(),
+            is_report,
+            sole_event,
         }))
     }
 
@@ -1446,6 +1551,8 @@ impl Engine {
         let c = &self.cfg;
         let path = &prepared.path;
         let mut ds = prepared.src.clone();
+        // イベントは元の UID で見分けるので、UID を振り直す前に当てる
+        self.apply_dose(&mut ds, prepared, place, ix)?;
         self.rewrite_uids(&mut ds, ix);
         if place.duplicate > 0 {
             // 元で SOPInstanceUID が重なったファイルは、そのままだと複製でも同じ UID・同じファイル名に
@@ -1471,27 +1578,33 @@ impl Engine {
         let ints = self.ints(ix, place, prepared.src_inst_no);
         let strs = self.strs(place);
         for rule in &self.rules {
+            let Some(tag) = rule.plain_tag() else {
+                continue;
+            };
             let text = self
                 .render(rule, ix, place, &ints, &strs, self.csv_row(rule, ix, place))
-                .with_context(|| format!("{} ({})", rule.tag, path.display()))?;
+                .with_context(|| format!("{} ({})", tag, path.display()))?;
             // 変数を当てて空になった値は、元ファイルにない要素なら作らない。既定の規則は元の値をそのまま
             // 使うもの(生年月日・説明など)を含むので、元にない要素を空で足すと、複製だけ中身が変わるため。
             // 値の欄そのものが空の規則は、空の要素を作れと書いたものとして作る
-            if text.is_empty() && ds.get(rule.tag).is_none() && !rule.creates_empty() {
+            if text.is_empty() && ds.get(tag).is_none() && !rule.creates_empty() {
                 continue;
             }
             // 元ファイルにある要素はその VR を、なければ辞書か規則の VR を使う。暗黙 VR のファイルでは
             // 辞書にないタグが UN で読まれるので、UN は「決まっていない」として扱う
-            let source_vr = ds.get(rule.tag).map(|e| e.vr()).filter(|v| *v != VR::UN);
+            let source_vr = ds.get(tag).map(|e| e.vr()).filter(|v| *v != VR::UN);
             let Some(vr) = source_vr.or(rule.vr) else {
-                bail!("{} の VR が決まらない(元ファイルでは UN)。規則に /LO のように VR を添えてほしい", rule.tag)
+                bail!(
+                    "{} の VR が決まらない(元ファイルでは UN)。規則に /LO のように VR を添えてほしい",
+                    tag
+                )
             };
             if let Some((code, cs)) = &prepared.keep_check {
                 check_keep(vr, &text, code, cs.as_ref())
-                    .with_context(|| format!("{} {} ({})", rule.name, rule.tag, path.display()))?;
+                    .with_context(|| format!("{} {} ({})", rule.name, tag, path.display()))?;
             }
-            put_value(&mut ds, rule.tag, vr, &text, prepared.flavor.as_ref())
-                .with_context(|| format!("{} {} ({})", rule.name, rule.tag, path.display()))?;
+            put_value(&mut ds, tag, vr, &text, prepared.flavor.as_ref())
+                .with_context(|| format!("{} {} ({})", rule.name, tag, path.display()))?;
         }
 
         let sop = ds
@@ -1504,11 +1617,143 @@ impl Engine {
         Ok((sop, ds))
     }
 
+    /// 線量の規則を当てる。線量 SR の中身の項目と、照射イベントのレベルの規則(とつながったヘッダのタグ)。
+    /// イベントは元の UID で見分けるので、UID を振り直す前に呼ぶ。
+    fn apply_dose(
+        &self,
+        ds: &mut InMemDicomObject,
+        prepared: &Prepared,
+        place: &Place,
+        ix: Idx,
+    ) -> Result<()> {
+        let dose_rules: Vec<&Rule> = self
+            .rules
+            .iter()
+            .filter(|r| r.level == Level::Event || matches!(r.key, Key::Item(_)))
+            .collect();
+        if dose_rules.is_empty() {
+            return Ok(());
+        }
+        let path = &prepared.path;
+        let strs = self.strs(place);
+        // 規則の値。照射イベントのレベルの規則は、そのイベントの元の UID で、検査の中の何番目か(E)を決める。
+        // 空になった値は書かない(元の値のまま)
+        let value_at = |rule: &Rule, event: Option<&str>| -> Result<Option<String>> {
+            let place = match (rule.level, event) {
+                (Level::Event, Some(uid)) => match place.events.iter().position(|e| e == uid) {
+                    Some(e) => Place {
+                        event: e,
+                        ..place.clone()
+                    },
+                    None => return Ok(None),
+                },
+                (Level::Event, None) => return Ok(None),
+                _ => place.clone(),
+            };
+            let ints = self.ints(ix, &place, prepared.src_inst_no);
+            let text = self
+                .render(
+                    rule,
+                    ix,
+                    &place,
+                    &ints,
+                    &strs,
+                    self.csv_row(rule, ix, &place),
+                )
+                .with_context(|| format!("{} {}", rule.name, rule.key))?;
+            Ok(Some(text).filter(|t| !t.is_empty()))
+        };
+
+        if prepared.is_report {
+            // 項目 → (規則, SR に書くときの倍率)。ヘッダのタグを照射イベントのレベルで書いた規則も、
+            // つながった項目に単位を戻して書く。同じ項目を直接指す規則があれば、そちらが勝つ
+            let mut by_concept: HashMap<Concept, (&Rule, Option<f64>)> = HashMap::new();
+            for r in &dose_rules {
+                if let (Key::Tag(t), Level::Event) = (&r.key, r.level)
+                    && let Some((c, link)) = dose::concept_of_header(*t)
+                {
+                    by_concept.insert(c, (r, link.factor.map(|f| 1.0 / f)));
+                }
+            }
+            for r in &dose_rules {
+                if let Key::Item(c) = &r.key {
+                    by_concept.insert(c.clone(), (r, None));
+                }
+            }
+            let skip: HashSet<Concept> = by_concept.keys().cloned().collect();
+            let edited = dose::edit_content(
+                ds,
+                &mut |c, event| {
+                    let Some((rule, factor)) = by_concept.get(c) else {
+                        return Ok(None);
+                    };
+                    match value_at(rule, event)? {
+                        Some(text) => Ok(Some(dose::scaled(&text, *factor)?)),
+                        None => Ok(None),
+                    }
+                },
+                prepared.flavor.as_ref(),
+            )
+            .with_context(|| format!("線量 SR の中身 ({})", path.display()))?;
+            if edited.event_numbers {
+                dose::recompute_totals(ds, &skip);
+            }
+        }
+
+        let sole = prepared.sole_event.as_deref();
+        for rule in dose_rules.iter().filter(|r| r.level == Level::Event) {
+            let context = || format!("{} {} ({})", rule.name, rule.key, path.display());
+            match &rule.key {
+                Key::Tag(t) => match dose::concept_of_header(*t).map(|(_, l)| l) {
+                    Some(link) if link.seq.is_some() => {
+                        dose::write_linked(ds, link, sole, &mut |ev| value_at(rule, Some(ev)))
+                            .with_context(context)?;
+                    }
+                    _ => {
+                        // 規則で直接書いたタグは、普通の規則と同じく、元になければ作る
+                        let Some(ev) = sole else { continue };
+                        let Some(text) = value_at(rule, Some(ev))? else {
+                            continue;
+                        };
+                        let source_vr = ds.get(*t).map(|e| e.vr()).filter(|v| *v != VR::UN);
+                        let vr = source_vr.or(rule.vr).with_context(context)?;
+                        if matches!(vr, VR::DS | VR::IS) {
+                            dose::put_header(ds, *t, vr, &text).with_context(context)?;
+                        } else {
+                            put_value(ds, *t, vr, &text, prepared.flavor.as_ref())
+                                .with_context(context)?;
+                        }
+                    }
+                },
+                Key::Item(c) => {
+                    let Some(link) = dose::link_of(c) else {
+                        continue;
+                    };
+                    dose::write_linked(ds, link, sole, &mut |ev| match value_at(rule, Some(ev))? {
+                        Some(text) => Ok(Some(dose::scaled(&text, link.factor)?)),
+                        None => Ok(None),
+                    })
+                    .with_context(context)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// シーケンスの中まで辿って、UID のタグを置き換える。
     fn rewrite_uids(&self, obj: &mut InMemDicomObject, ix: Idx) {
+        // 線量 SR の中の UID の項目は、項目の名前で何の UID かが決まる。ヘッダの同じ UID と同じに振り直す
+        let item_level = dose::uid_ref_of(obj).map(|r| match r {
+            dose::UidRef::Event | dose::UidRef::Series => UidLevel::Series,
+            dose::UidRef::Study => UidLevel::Study,
+        });
         let found: Vec<Tag> = obj.tags().collect();
         for tag in found {
-            let level = UID_TAGS.iter().find(|(t, _)| *t == tag).map(|(_, l)| *l);
+            let level = UID_TAGS
+                .iter()
+                .find(|(t, _)| *t == tag)
+                .map(|(_, l)| *l)
+                .or(item_level.filter(|_| tag == dose::UID_VALUE));
             obj.update_value(tag, |v| match v {
                 Value::Primitive(p) => {
                     if let Some(level) = level {
@@ -1669,6 +1914,23 @@ fn put_value(
 
 fn parse_rule(spec: &RuleSpec, table: Option<Arc<Table>>) -> Result<Rule> {
     let csv_cols: &[String] = table.as_ref().map(|t| t.columns.as_slice()).unwrap_or(&[]);
+    if let Some(item) = dose::parse_item(&spec.tag) {
+        let concept = item?;
+        let name = dose::known_of(&concept)
+            .map(|k| k.name.to_string())
+            .unwrap_or_else(|| concept.to_string());
+        let tpl = Template::parse(&spec.value).with_context(|| name.clone())?;
+        check_template_vars(&name, spec.level, &tpl, csv_cols)?;
+        return Ok(Rule {
+            key: Key::Item(concept),
+            name,
+            vr: None,
+            tpl,
+            value: spec.value.clone(),
+            table,
+            level: spec.level,
+        });
+    }
     // `タグ` か `タグ/VR`。辞書にないタグ(プライベートなど)は VR が要る
     let (key, vr_text) = match spec.tag.trim().split_once('/') {
         Some((k, v)) => (k.trim(), Some(v.trim())),
@@ -1706,6 +1968,20 @@ fn parse_rule(spec: &RuleSpec, table: Option<Arc<Table>>) -> Result<Rule> {
         .unwrap_or_else(|| tag.to_string());
     let level = spec.level;
     let tpl = Template::parse(&spec.value).with_context(|| key.to_string())?;
+    check_template_vars(key, level, &tpl, csv_cols)?;
+    Ok(Rule {
+        key: Key::Tag(tag),
+        name,
+        vr,
+        tpl,
+        value: spec.value.clone(),
+        table,
+        level,
+    })
+}
+
+/// テンプレートの変数が、そのレベルで使えるか。
+fn check_template_vars(key: &str, level: Level, tpl: &Template, csv_cols: &[String]) -> Result<()> {
     let allowed: Vec<&str> = vars_for(level)
         .into_iter()
         .chain(src_vars_for(level))
@@ -1715,14 +1991,18 @@ fn parse_rule(spec: &RuleSpec, table: Option<Arc<Table>>) -> Result<Rule> {
         let builtin = BUILTIN_VARS.contains(&n) || SRC_VARS.contains(&n);
         let now = NOW_INT_VARS.contains(&n) || NOW_STR_VARS.contains(&n);
         if in_csv && now {
-            bail!("{key}: CSV の列名 `{n}` は組み込みの日時の変数と同じで、どちらを指すか決まらない。CSV の列名を変えてほしい");
+            bail!(
+                "{key}: CSV の列名 `{n}` は組み込みの日時の変数と同じで、どちらを指すか決まらない。CSV の列名を変えてほしい"
+            );
         }
         if now {
             continue;
         }
         if in_csv && builtin {
             // 書式によって組み込みの番号と CSV の列のどちらが勝つかが変わり、レベルの検査もすり抜ける
-            bail!("{key}: CSV の列名 `{n}` は組み込みの変数と同じで、どちらを指すか決まらない。CSV の列名を変えてほしい");
+            bail!(
+                "{key}: CSV の列名 `{n}` は組み込みの変数と同じで、どちらを指すか決まらない。CSV の列名を変えてほしい"
+            );
         }
         if in_csv {
             continue;
@@ -1758,15 +2038,7 @@ fn parse_rule(spec: &RuleSpec, table: Option<Arc<Table>>) -> Result<Rule> {
             }
         }
     }
-    Ok(Rule {
-        tag,
-        name,
-        vr,
-        tpl,
-        value: spec.value.clone(),
-        table,
-        level,
-    })
+    Ok(())
 }
 
 /// 元のディレクトリにあるファイル(再帰)。DICOM でないものや DICOMDIR も入る。読むときに飛ばして、ログに出す。
@@ -2026,7 +2298,7 @@ pub fn check_rules(cfg: &Config, cache: &mut TableCache) -> Vec<RuleCheck> {
         path => cached_table(cache, path, cfg.csv_encoding).map(Some),
     };
     let blank = |r: &RuleSpec| r.tag.trim().is_empty() && r.value.is_empty();
-    let tags: Vec<Option<Tag>> = cfg
+    let tags: Vec<Option<Key>> = cfg
         .rules
         .iter()
         .map(|r| (!blank(r)).then(|| tag_of(&r.tag)).flatten())
@@ -2058,12 +2330,16 @@ pub fn check_rules(cfg: &Config, cache: &mut TableCache) -> Vec<RuleCheck> {
         .collect()
 }
 
-pub fn tag_of(key: &str) -> Option<Tag> {
+pub fn tag_of(key: &str) -> Option<Key> {
+    if let Some(item) = dose::parse_item(key) {
+        return item.ok().map(Key::Item);
+    }
     let key = key.trim().split('/').next()?.trim();
     StandardDataDictionary
         .by_expr(key)
         .map(|e| e.tag())
         .or_else(|| key.parse::<Tag>().ok())
+        .map(Key::Tag)
 }
 
 fn load_csv(path: &Path, enc: CsvEncoding) -> Result<(Vec<String>, Vec<Row>)> {
@@ -2218,7 +2494,9 @@ mod tests {
         inst: i64,
     ) -> PathBuf {
         let mut obj = InMemDicomObject::new_empty();
-        let sop = format!("1.2.3.{pid}.{study}.{series}.{inst}");
+        // dicom-object 0.10.1 はメタ情報の UID の字を確かめるので、患者 ID の英字を数字にして UID に入れる
+        let pid_no: String = pid.bytes().map(|b| b.to_string()).collect();
+        let sop = format!("1.2.3.{pid_no}.{study}.{series}.{inst}");
         for (tag, vr, v) in [
             (
                 tags::SOP_CLASS_UID,
@@ -2260,7 +2538,7 @@ mod tests {
             write_dicom(&dir, "b2.dcm", "B", "20", "2", 1),
         ];
         let t = tree::scan(&files, &AtomicBool::new(false), &AtomicU64::new(0));
-        assert_eq!(t.files, 4);
+        assert_eq!(t.files, 4, "{:?}", t.skipped);
         (dir, t)
     }
 
@@ -2488,12 +2766,12 @@ mod tests {
         let eng = Engine::new(&Config::default()).unwrap();
         let rows = eng.preview(Idx::default(), &Place::default());
         let id = rows.iter().find(|r| r.name == "PatientID").unwrap();
-        assert_eq!(id.key, tags::PATIENT_ID);
+        assert_eq!(id.key, Key::Tag(tags::PATIENT_ID));
     }
 
     /// 全出力を回して、その規則で各 CSV の行を読む単位の数を数える(割り当て表と突き合わせる)。
     fn brute_force_counts(eng: &Engine, tag: Tag, t: &SourceTree, rows: usize) -> Vec<u64> {
-        let rule = eng.rules.iter().find(|r| r.tag == tag).unwrap();
+        let rule = eng.rules.iter().find(|r| r.key == Key::Tag(tag)).unwrap();
         let c = &eng.cfg;
         let mut seen = std::collections::HashSet::new();
         let mut counts = vec![0; rows];
@@ -2516,6 +2794,7 @@ mod tests {
                                     s as usize,
                                     r as usize,
                                 ],
+                                Level::Event => unreachable!("イベントは別のテストで数える"),
                                 Level::Image => vec![
                                     place.ordinal as usize,
                                     p as usize,
@@ -2555,7 +2834,7 @@ mod tests {
             (tags::SERIES_DESCRIPTION, 3 * 3 * 2 * 2),
             (tags::IMAGE_COMMENTS, 4 * 3 * 2 * 2 * 2),
         ] {
-            let a = eng.csv_assignment(tag, &t).unwrap();
+            let a = eng.csv_assignment(&Key::Tag(tag), &t).unwrap();
             assert_eq!((a.units, a.counted), (units, units), "{tag}");
             let counts: Vec<u64> = a.rows.iter().map(|r| r.count).collect();
             assert_eq!(counts, brute_force_counts(&eng, tag, &t, 5), "{tag}");
@@ -2575,7 +2854,9 @@ mod tests {
                 ("PatientName", Level::Patient, "%(name)s"),
             ],
         );
-        let a = eng.csv_assignment(tags::PATIENT_NAME, &t).unwrap();
+        let a = eng
+            .csv_assignment(&Key::Tag(tags::PATIENT_NAME), &t)
+            .unwrap();
         assert_eq!(a.level, Level::Patient);
         let lines: Vec<_> = a
             .rows
@@ -2609,7 +2890,7 @@ mod tests {
             &[("PatientName", Level::Patient, "%(name)s")],
         );
         let counts: Vec<u64> = eng
-            .csv_assignment(tags::PATIENT_NAME, &t)
+            .csv_assignment(&Key::Tag(tags::PATIENT_NAME), &t)
             .unwrap()
             .rows
             .iter()
@@ -2627,7 +2908,9 @@ mod tests {
             [1, 1, 1, 2],
             &[("ImageComments", Level::Image, "%(code)s")],
         );
-        let a = eng.csv_assignment(tags::IMAGE_COMMENTS, &t).unwrap();
+        let a = eng
+            .csv_assignment(&Key::Tag(tags::IMAGE_COMMENTS), &t)
+            .unwrap();
         // 元の画像の順 → 画像の複製の順。A の 2 枚目の複製 0 が 3 番目。
         // PatientID の規則がないので、名札は元の患者 ID
         assert_eq!(a.rows[2].units, ["A(P0 p0 · S0 s0 · R0 r0 · I1 i0)"]);
@@ -2643,7 +2926,9 @@ mod tests {
             [10, 1, 1, 1],
             &[("PatientName", Level::Patient, "%(name)s")],
         );
-        let a = eng.csv_assignment(tags::PATIENT_NAME, &t).unwrap();
+        let a = eng
+            .csv_assignment(&Key::Tag(tags::PATIENT_NAME), &t)
+            .unwrap();
         assert_eq!(a.rows[0].count, 20);
         assert_eq!(a.rows[0].units.len(), ASSIGN_LABELS);
     }
@@ -2657,7 +2942,9 @@ mod tests {
             [100, 10, 10, 10],
             &[("ImageComments", Level::Image, "%(code)s")],
         );
-        let a = eng.csv_assignment(tags::IMAGE_COMMENTS, &t).unwrap();
+        let a = eng
+            .csv_assignment(&Key::Tag(tags::IMAGE_COMMENTS), &t)
+            .unwrap();
         assert_eq!(a.units, 4 * 100 * 10 * 10 * 10);
         assert_eq!(a.counted, ASSIGN_UNIT_LIMIT);
         assert_eq!(
@@ -2676,16 +2963,19 @@ mod tests {
             &[("PatientName", Level::Patient, "Fixed^%(p1)d")],
         );
         assert!(
-            eng.csv_assignment(tags::PATIENT_NAME, &t).is_none(),
+            eng.csv_assignment(&Key::Tag(tags::PATIENT_NAME), &t)
+                .is_none(),
             "列を使わない規則"
         );
         assert!(
-            eng.csv_assignment(tags::ACCESSION_NUMBER, &t).is_none(),
+            eng.csv_assignment(&Key::Tag(tags::ACCESSION_NUMBER), &t)
+                .is_none(),
             "規則がないタグ"
         );
         let eng = csv_engine("", [2, 1, 1, 1], &[]);
         assert!(
-            eng.csv_assignment(tags::PATIENT_ID, &t).is_none(),
+            eng.csv_assignment(&Key::Tag(tags::PATIENT_ID), &t)
+                .is_none(),
             "CSV がない"
         );
     }
@@ -2967,9 +3257,12 @@ mod tests {
 
     #[test]
     fn tag_of_accepts_every_spelling_of_a_rule_tag() {
-        assert_eq!(tag_of("PatientName"), Some(tags::PATIENT_NAME));
-        assert_eq!(tag_of("(0010,0010)"), Some(tags::PATIENT_NAME));
-        assert_eq!(tag_of("(0029,1010)/LO"), Some(Tag(0x0029, 0x1010)));
+        assert_eq!(tag_of("PatientName"), Some(Key::Tag(tags::PATIENT_NAME)));
+        assert_eq!(tag_of("(0010,0010)"), Some(Key::Tag(tags::PATIENT_NAME)));
+        assert_eq!(
+            tag_of("(0029,1010)/LO"),
+            Some(Key::Tag(Tag(0x0029, 0x1010)))
+        );
         assert_eq!(tag_of("NoSuchTag"), None);
     }
 
@@ -3164,7 +3457,9 @@ mod tests {
         };
         assert_eq!(render("%(now_date)s-%(now_time)s"), "20261021-090507");
         assert_eq!(
-            render("%(now_year)d/%(now_month)02d/%(now_day)02d %(now_hour)02d:%(now_minute)02d:%(now_second)02d"),
+            render(
+                "%(now_year)d/%(now_month)02d/%(now_day)02d %(now_hour)02d:%(now_minute)02d:%(now_second)02d"
+            ),
             "2026/10/21 09:05:07"
         );
     }
@@ -3592,5 +3887,285 @@ mod tests {
             ],
         );
         eng.preflight().unwrap();
+    }
+
+    // ---- 線量 --------------------------------------------------------------------------------
+
+    const CT_IMAGE: &str = "1.2.840.10008.5.1.4.1.1.2";
+    const DOSE_SR: &str = "1.2.840.10008.5.1.4.1.1.88.67";
+    const PET_IMAGE: &str = "1.2.840.10008.5.1.4.1.1.128";
+    const RADIOPHARMACEUTICAL_SR: &str = "1.2.840.10008.5.1.4.1.1.88.68";
+
+    /// 患者 1・検査 1 の元ファイルを書く。`extra` は SOP Class・モダリティ・番号のほかに入れる要素。
+    fn write_dose_file(
+        dir: &Path,
+        name: &str,
+        sop_class: &str,
+        modality: &str,
+        series: &str,
+        inst: i64,
+        extra: impl FnOnce(&mut InMemDicomObject),
+    ) {
+        let mut obj = InMemDicomObject::new_empty();
+        let sop = format!("1.2.3.9.{series}.{inst}");
+        obj.put_str(tags::SOP_CLASS_UID, VR::UI, sop_class);
+        obj.put_str(tags::SOP_INSTANCE_UID, VR::UI, sop.as_str());
+        obj.put_str(tags::PATIENT_ID, VR::LO, "D");
+        obj.put_str(tags::PATIENT_NAME, VR::PN, "D^Src");
+        obj.put_str(tags::STUDY_INSTANCE_UID, VR::UI, "1.2.3.9");
+        obj.put_str(
+            tags::SERIES_INSTANCE_UID,
+            VR::UI,
+            format!("1.2.3.9.{series}"),
+        );
+        obj.put_str(tags::SERIES_NUMBER, VR::IS, series);
+        obj.put_str(tags::MODALITY, VR::CS, modality);
+        obj.put_str(tags::INSTANCE_NUMBER, VR::IS, inst.to_string());
+        extra(&mut obj);
+        let meta = dicom_object::FileMetaTableBuilder::new()
+            .transfer_syntax("1.2.840.10008.1.2.1")
+            .media_storage_sop_class_uid(sop_class)
+            .media_storage_sop_instance_uid(sop);
+        obj.with_meta(meta)
+            .unwrap()
+            .write_to_file(dir.join(name))
+            .unwrap();
+    }
+
+    /// CT 2 枚(照射イベント 1.9.1 と 1.9.2、CTDIvol 10 と 20)と、その RDSR(DLP 100 と 200、合計 300)。
+    fn write_ct_study(dir: &Path) {
+        for (inst, (event, ctdi)) in [("1.9.1", "10"), ("1.9.2", "20")].into_iter().enumerate() {
+            write_dose_file(
+                dir,
+                &format!("ct{inst}.dcm"),
+                CT_IMAGE,
+                "CT",
+                "1",
+                inst as i64 + 1,
+                |o| {
+                    o.put_str(dose::IRRADIATION_EVENT_UID, VR::UI, event);
+                    o.put(DataElement::new(
+                        Tag(0x0018, 0x9345),
+                        VR::FD,
+                        PrimitiveValue::from(ctdi.parse::<f64>().unwrap()),
+                    ));
+                    o.put_str(tags::KVP, VR::DS, "120");
+                },
+            );
+        }
+        write_dose_file(dir, "sr.dcm", DOSE_SR, "SR", "99", 1, |o| {
+            dose::sample::put_content(o, dose::sample::ct_report(["1.9.1", "1.9.2"]));
+        });
+    }
+
+    /// 書き出して、(モダリティ, シリーズ番号, 画像番号) → 複製を返す。
+    fn run_dose(
+        name: &str,
+        write: impl FnOnce(&Path),
+        series: u32,
+        csv: &str,
+        rules: &[(&str, Level, &str)],
+    ) -> HashMap<(String, String, String), InMemDicomObject> {
+        let dir = scratch(name);
+        let src = dir.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        write(&src);
+        let csv_path = if csv.is_empty() {
+            String::new()
+        } else {
+            let p = dir.join("dose.csv");
+            std::fs::write(&p, csv).unwrap();
+            p.to_string_lossy().into_owned()
+        };
+        let out = dir.join("out");
+        let mut cfg = Config {
+            input: src.to_string_lossy().into_owned(),
+            output: out.to_string_lossy().into_owned(),
+            series,
+            csv: csv_path,
+            ..Config::default()
+        };
+        cfg.rules
+            .extend(rules.iter().map(|(t, l, v)| RuleSpec::new(t, *l, v)));
+        Engine::new(&cfg)
+            .unwrap()
+            .run(&Progress::default())
+            .unwrap();
+        WalkDir::new(&out)
+            .into_iter()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_type().is_file())
+            .map(|e| {
+                let o = open_file(e.path()).unwrap().into_inner();
+                let t = |tag| o.get(tag).unwrap().to_str().unwrap().trim().to_string();
+                (
+                    (
+                        t(tags::MODALITY),
+                        t(tags::SERIES_NUMBER),
+                        t(tags::INSTANCE_NUMBER),
+                    ),
+                    o,
+                )
+            })
+            .collect()
+    }
+
+    fn text_of(o: &InMemDicomObject, tag: Tag) -> String {
+        o.get(tag)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .trim_end_matches('\0')
+            .trim()
+            .to_string()
+    }
+
+    fn key(m: &str, r: u32, inst: u32) -> (String, String, String) {
+        (m.to_string(), (r + 1).to_string(), (inst).to_string())
+    }
+
+    #[test]
+    fn copies_of_a_series_get_their_own_events_shared_by_the_images_and_the_dose_report() {
+        let out = run_dose("dose-uids", write_ct_study, 2, "", &[]);
+        let mut seen = HashSet::new();
+        for r in 0..2 {
+            let sr = &out[&key("SR", r, 1)];
+            let in_sr = [
+                dose::sample::uid_at(sr, &[1, 0]),
+                dose::sample::uid_at(sr, &[2, 0]),
+            ];
+            for (k, inst) in [1, 2].into_iter().enumerate() {
+                let ct = &out[&key("CT", r, inst)];
+                assert_eq!(text_of(ct, dose::IRRADIATION_EVENT_UID), in_sr[k]);
+            }
+            for uid in in_sr {
+                assert!(!uid.starts_with("1.9."), "{uid}");
+                assert!(seen.insert(uid));
+            }
+        }
+    }
+
+    #[test]
+    fn event_values_come_from_csv_rows_per_event_and_reach_the_images_and_the_totals() {
+        // 行は (イベント, シリーズの複製) の順: E0 r0, E0 r1, E1 r0, E1 r1
+        let csv = "dlp,ctdi\n101,11\n102,12\n201,21\n202,22\n";
+        let out = run_dose(
+            "dose-csv",
+            write_ct_study,
+            2,
+            csv,
+            &[
+                ("SR(DLP)", Level::Event, "%(dlp)s"),
+                ("SR(MeanCTDIvol)", Level::Event, "%(ctdi)s"),
+            ],
+        );
+        for (r, (dlp, ctdi)) in [
+            (["101", "201"], ["11", "21"]),
+            (["102", "202"], ["12", "22"]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let r = r as u32;
+            let sr = &out[&key("SR", r, 1)];
+            assert_eq!(dose::sample::number_at(sr, &[1, 1, 1]), dlp[0]);
+            assert_eq!(dose::sample::number_at(sr, &[2, 1, 1]), dlp[1]);
+            assert_eq!(dose::sample::number_at(sr, &[1, 1, 0]), ctdi[0]);
+            let total: u32 = dlp.iter().map(|d| d.parse::<u32>().unwrap()).sum();
+            assert_eq!(dose::sample::number_at(sr, &[0, 0]), total.to_string());
+            for (k, inst) in [1, 2].into_iter().enumerate() {
+                let ct = &out[&key("CT", r, inst)];
+                assert_eq!(text_of(ct, Tag(0x0018, 0x9345)), ctdi[k]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_header_tag_at_the_event_level_also_writes_the_linked_report_item() {
+        let out = run_dose(
+            "dose-header",
+            write_ct_study,
+            1,
+            "",
+            &[
+                ("CTDIvol", Level::Event, "%(E)d5"),
+                ("KVP", Level::Event, "%(E)d0"),
+            ],
+        );
+        let sr = &out[&key("SR", 0, 1)];
+        assert_eq!(dose::sample::number_at(sr, &[1, 1, 0]), "5");
+        assert_eq!(dose::sample::number_at(sr, &[2, 1, 0]), "15");
+        assert_eq!(text_of(&out[&key("CT", 0, 1)], Tag(0x0018, 0x9345)), "5");
+        assert_eq!(text_of(&out[&key("CT", 0, 2)], Tag(0x0018, 0x9345)), "15");
+        assert_eq!(text_of(&out[&key("CT", 0, 2)], tags::KVP), "10");
+    }
+
+    #[test]
+    fn administered_activity_reaches_the_pet_images_of_the_same_administration() {
+        let write = |dir: &Path| {
+            write_dose_file(dir, "pet.dcm", PET_IMAGE, "PT", "1", 1, |o| {
+                o.put(dose::sample::radiopharmaceutical_info("1.9.7", "370"));
+            });
+            write_dose_file(dir, "rr.dcm", RADIOPHARMACEUTICAL_SR, "SR", "99", 1, |o| {
+                dose::sample::put_content(
+                    o,
+                    vec![dose::sample::container(
+                        "113502",
+                        vec![
+                            dose::sample::uidref("113503", "1.9.7"),
+                            dose::sample::num("113507", "370", "MBq"),
+                        ],
+                    )],
+                );
+            });
+        };
+        let out = run_dose(
+            "dose-pet",
+            write,
+            1,
+            "",
+            &[("SR(AdministeredActivity)", Level::Event, "185")],
+        );
+        let sr = &out[&key("SR", 0, 1)];
+        assert_eq!(dose::sample::number_at(sr, &[0, 1]), "185");
+        let pet = &out[&key("PT", 0, 1)];
+        let info = &pet.get(Tag(0x0054, 0x0016)).unwrap().items().unwrap()[0];
+        assert_eq!(text_of(info, Tag(0x0018, 0x1074)), "185");
+        assert_eq!(
+            text_of(info, dose::RADIOPHARMACEUTICAL_EVENT_UID),
+            dose::sample::uid_at(sr, &[0, 0])
+        );
+    }
+
+    #[test]
+    fn event_rules_cannot_use_finer_or_unrelated_numbers() {
+        let spec = RuleSpec::new("SR(DLP)", Level::Event, "%(i)d");
+        assert!(parse_rule(&spec, None).is_err());
+        let spec = RuleSpec::new("SR(DLP)", Level::Event, "%(E)d-%(r1)d");
+        assert!(parse_rule(&spec, None).is_ok());
+    }
+
+    #[test]
+    fn csv_assignment_counts_one_row_per_event_and_series_copy() {
+        let dir = scratch("dose-assign");
+        let src = dir.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        write_ct_study(&src);
+        let files = list_sources(&src.to_string_lossy()).unwrap();
+        let t = tree::scan(&files, &AtomicBool::new(false), &AtomicU64::new(0));
+        let csv = write_csv(&dir, 10);
+        let eng = csv_engine(&csv, [2, 1, 3, 1], &[("SR(DLP)", Level::Event, "%(name)s")]);
+        let a = eng
+            .csv_assignment(
+                &Key::Item(Concept {
+                    scheme: "DCM".into(),
+                    code: "113838".into(),
+                }),
+                &t,
+            )
+            .unwrap();
+        // 2 イベント × 患者 2 × シリーズ 3
+        assert_eq!((a.units, a.counted), (12, 12));
+        assert!(a.rows.iter().take(10).all(|r| r.count >= 1));
     }
 }

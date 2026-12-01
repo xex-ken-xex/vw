@@ -122,6 +122,7 @@ label { color: var(--fg2); font-size: 13.5px; }
     <a href="#try">試す</a>
     <a href="#csv">CSV</a>
     <a href="#defaults">既定の規則</a>
+    <a href="#dose">線量情報</a>
     <a href="#cli">コマンドライン</a>
     <a href="#screen">画面で確かめる</a>
   </nav>
@@ -295,8 +296,10 @@ StudyDescription:study=再検 %(s1)d</code></pre>
 <tr><td class="mono">i / i1</td><td>画像の複製番号(0 / 1 始まり)。<b>元の何枚目かではない</b></td><td class="c no">×</td><td class="c no">×</td><td class="c no">×</td><td class="c ok">✓</td><td class="mono">copy %(i1)d → copy 1</td></tr>
 <tr><td class="mono">I</td><td>元の木での画像の番号(そのシリーズの中で InstanceNumber 順に 0 始まり)</td><td class="c no">×</td><td class="c no">×</td><td class="c no">×</td><td class="c ok">✓</td><td class="mono">%(I)03d → 007</td></tr>
 <tr><td class="mono">n</td><td>通し番号(1 始まり)。元の画像 → 患者 → 検査 → シリーズ → 画像の複製の順に振る。全出力で一意</td><td class="c no">×</td><td class="c no">×</td><td class="c no">×</td><td class="c ok">✓</td><td class="mono">IMG%(n)08d → IMG00000042</td></tr>
+<tr><td class="mono">E</td><td>照射(投与)イベントの番号(元の検査の中で 0 始まり、線量 SR に書かれた順)。照射イベントのレベル(<code>event</code>)だけで使える(<a href="#dose">10 章</a>)</td><td class="c no">×</td><td class="c no">×</td><td class="c no">×</td><td class="c no">×</td><td class="mono">EV%(E)02d → EV01</td></tr>
 <tr><td class="mono">inst</td><td>元の InstanceNumber + 画像の複製番号 × 10000。元の画像どうしの区別はこれが引き受ける</td><td class="c no">×</td><td class="c no">×</td><td class="c no">×</td><td class="c ok">✓</td><td class="mono">%(inst)d → 10007(元 7 の 2 回目)</td></tr>
 </table>
+<div class="note">照射イベントのレベル(<code>event</code>)で使えるのは <code>p p1 P s s1 S r r1 E</code>(元のシリーズの番号 <code>R</code> と、画像の番号は使えない)。</div>
 <div class="note">「✓」は、そのレベルの規則で使えること。粗いレベルのタグに細かい番号を使うとエラーになります(患者のタグに <code>i</code> を使うと、同じ患者の中で値がばらつくため)。</div>
 
 <h3>5.2 元ファイルの値の変数(文字列)</h3>
@@ -399,7 +402,7 @@ StudyDescription:study=再検 %(s1)d</code></pre>
   <li>行は<b>タグのレベルの単位</b>で進む。患者レベルなら「元の患者 × 複製の患者」ごとに 1 行、検査レベルなら検査ごとに 1 行、画像レベルなら通し番号 <code>n</code> の順。行数を超えたら先頭へ戻る。</li>
   <li>同じ CSV から同じレベルのタグを複数読むと、同じ行から来る(名前と体重が別人にならない)。</li>
   <li>書けない字(JIS にない漢字など)は、実行前に全行を調べて「何行目の何列」までエラーに出す。</li>
-  <li>どの行をどの複製が読むかは、画面の<b>割り当て表</b>で見られる(<a href="#screen">11 章</a>)。</li>
+  <li>どの行をどの複製が読むかは、画面の<b>割り当て表</b>で見られる(<a href="#screen">12 章</a>)。</li>
 </ul>
 
 <h2 id="defaults">8. 最初から入っている規則(既定)</h2>
@@ -435,7 +438,39 @@ AccessionNumber や InstanceNumber を消すと、複製どうしで番号が重
   <li><b>読めないもの</b>: DICOM でないファイル、DICOMDIR、壊れたファイル、Deflated 転送構文は飛ばして、理由つきでログに出す。</li>
 </ul>
 
-<h2 id="cli">10. コマンドライン</h2>
+<h2 id="dose">10. 線量情報(線量 SR と画像のヘッダ)</h2>
+<p>CT・X 線の線量 SR(RDSR)、核医学・PET の線量 SR(RRDSR)と、同じ照射(投与)イベントの画像のヘッダの線量のタグを、複製ごとに変えられます。</p>
+<ul>
+  <li><b>照射イベントの UID</b>: 画像の IrradiationEventUID (0008,3010)・RadiopharmaceuticalAdministrationEventUID (0008,3012) と、線量 SR の中のイベントの UID は、シリーズの複製 <code>(p, s, r)</code> ごとに振り直す。CT の r 番目の複製と線量 SR の r 番目の複製が、同じイベントを指す。規則は要らない。</li>
+  <li><b>照射イベントのレベル</b>(<code>event</code>): イベント 1 つにつき値が 1 つ決まり、CSV の行も 1 つ進む。行は、検査ごとに「元のイベント → 患者・検査・シリーズの複製」の順。使える変数は <code>p p1 P s s1 S r r1</code> と <code>E</code>(元の検査の中で何番目のイベントか、0 始まり。線量 SR に書かれた順)。</li>
+  <li><b>線量 SR の項目</b>: タグの欄に <code>SR(名前)</code> か <code>SR(体系,コード)</code> を書く(<code>SR(113838)</code> は DCM の 113838)。<code>event</code> なら各イベントの中の項目だけ、ほかのレベルなら文書の中の同じ項目すべてを書き換える。数値の単位は元の項目のまま。コードの項目は <code>体系,コード,意味</code>。UID と入れ物は書けない。</li>
+  <li><b>ヘッダとのつなぎ</b>: 下の表の項目は、同じイベントの画像のヘッダにも同じ値を書く(単位は換算)。ヘッダのタグのほうを <code>event</code> で書いても(<code>CTDIvol:event=…</code>)、線量 SR の項目に書く。最上位のタグは、イベントの UID がちょうど 1 つの画像だけ。元にそのタグがない画像には足さない。</li>
+  <li><b>合計</b>: イベントの数値を書き換えた線量 SR は、合計の項目を計算し直す(CT は DLP・実効線量の合計、X 線は面ごとに DAP・Dose (RP) の合計と、透視と撮影に分けた合計、透視時間・撮影時間)。合計の項目に規則があれば規則が勝つ。</li>
+  <li><b>線量画面のキャプチャ</b>(Secondary Capture): ほかの画像と同じに UID と規則が当たる。画素に焼き込まれた数字は変わらない。</li>
+</ul>
+<table>
+<tr><th>名前</th><th>コード</th><th>つながるヘッダのタグ</th></tr>
+<tr><td class="mono">MeanCTDIvol</td><td class="mono">113830</td><td>CTDIvol (0018,9345)</td></tr>
+<tr><td class="mono">DLP / EffectiveDose / SSDE</td><td class="mono">113838 / 113839 / 113930</td><td>—</td></tr>
+<tr><td class="mono">KVP / TubeCurrent / PitchFactor</td><td class="mono">113733 / 113734 / 113828</td><td>KVP (0018,0060) / XRayTubeCurrent (0018,1151) / SpiralPitchFactor (0018,9311)</td></tr>
+<tr><td class="mono">ExposureTime</td><td class="mono">113824</td><td>—(SR は秒、ヘッダはミリ秒で、意味も違うことがある)</td></tr>
+<tr><td class="mono">DAP</td><td class="mono">122130</td><td>ImageAndFluoroscopyAreaDoseProduct (0018,115E)、Gy·m² → dGy·cm² で 10⁵ 倍</td></tr>
+<tr><td class="mono">DoseRP</td><td class="mono">113738</td><td>EntranceDoseInmGy (0040,8302)、Gy → mGy で 1000 倍</td></tr>
+<tr><td class="mono">IrradiationDuration</td><td class="mono">113742</td><td>—</td></tr>
+<tr><td class="mono">AdministeredActivity</td><td class="mono">113507</td><td>RadiopharmaceuticalInformationSequence の RadionuclideTotalDose (0018,1074)(MBq)。同じ投与イベントの項目だけ</td></tr>
+<tr><td class="mono">RadiopharmaceuticalStart / RadiopharmaceuticalStop</td><td class="mono">123003 / 123004</td><td>同じシーケンスの RadiopharmaceuticalStartDateTime / StopDateTime</td></tr>
+<tr><td class="mono">PreAdministrationActivity / PostAdministrationActivity / RadiopharmaceuticalVolume</td><td class="mono">113508 / 113509 / 123005</td><td>—</td></tr>
+<tr><td class="mono">DLPTotal / EffectiveDoseTotal / DAPTotal / DoseRPTotal / FluoroDAPTotal / AcquisitionDAPTotal / FluoroDoseRPTotal / AcquisitionDoseRPTotal / FluoroTime / AcquisitionTime</td><td class="mono">113813 / 113814 / 113722 / 113725 / 113726 / 113727 / 113728 / 113729 / 113730 / 113855</td><td>—(合計。計算し直す)</td></tr>
+</table>
+<div class="card">
+  <h3 style="margin-top:0">例: CT の検査ごとに DLP と CTDIvol を CSV から入れる</h3>
+  <p>CSV(<code>dose.csv</code>)に <code>dlp,ctdi</code> の列を作り、イベントの数 × 複製の数だけ行を並べる。</p>
+  <pre>SR(DLP):event@dose.csv=%(dlp)s
+SR(MeanCTDIvol):event@dose.csv=%(ctdi)s</pre>
+  <p>線量 SR の各イベントの DLP と CTDIvol、同じイベントの CT 画像の CTDIvol (0018,9345) が CSV の値になり、DLP の合計は和に計算し直される。どの行をどのイベントが読むかは、割り当て表で見られる。</p>
+</div>
+
+<h2 id="cli">11. コマンドライン</h2>
 <pre><code>dicoamplio 元のディレクトリ 出力先 --patients 100 --studies 3 --series 2 --images 4 \
   --csv people.csv \
   --set 'PatientName:patient=%(name)s' --set 'PatientSex:patient=%(sex)s' \
@@ -452,7 +487,7 @@ dicoamplio --send PACS@10.0.0.5:11112 --send-only ./dicom   # そのまま送る
 dicoamplio --help</code></pre>
 <p class="kbd">Windows では、引数つきで起動すると起動元のコンソールに出力がつながります(コマンドプロンプトの入力待ちがすぐ戻ってから流れるので、<code>start /wait</code> か PowerShell の <code>| Out-Host</code> で待てます)。</p>
 
-<h2 id="screen">11. 画面で確かめる</h2>
+<h2 id="screen">12. 画面で確かめる</h2>
 <p>実行する前に、画面で規則の誤りと、出力の値を確かめられます。</p>
 <h3>規則の誤り</h3>
 <p>規則は打つたびに 1 行ずつ確かめ、誤りは<b>その行のすぐ下に赤で</b>出ます。タグの名前が読めない、レベルに合わない変数を使った(検査のタグに <code>%(i)d</code> など)、CSV が読めない、などです。
@@ -714,7 +749,7 @@ dicoamplio --help</code></pre>
   $('#lvsel').addEventListener('change', drawLv); drawLv();
 
   // ---- 試す ----
-  const INTS = [['p', 1], ['p1', 2], ['P', 1], ['s', 0], ['s1', 1], ['S', 0], ['r', 0], ['r1', 1], ['R', 0], ['i', 1], ['i1', 2], ['I', 6], ['n', 42], ['inst', 10007], ['now_year', 2026], ['now_month', 10], ['now_day', 21], ['now_hour', 9], ['now_minute', 5], ['now_second', 7]];
+  const INTS = [['p', 1], ['p1', 2], ['P', 1], ['s', 0], ['s1', 1], ['S', 0], ['r', 0], ['r1', 1], ['R', 0], ['i', 1], ['i1', 2], ['I', 6], ['n', 42], ['inst', 10007], ['E', 1], ['now_year', 2026], ['now_month', 10], ['now_day', 21], ['now_hour', 9], ['now_minute', 5], ['now_second', 7]];
   const STRS = [['src_patient_id', '1001'], ['src_patient_name', 'Yamada^Tarou'], ['src_patient_birth_date', '19800102'], ['src_patient_sex', 'M'], ['src_study_id', 'ST1'], ['src_study_description', '頭部CT 造影あり'], ['src_series_number', '3'], ['src_series_description', 'Axial 5mm'], ['src_modality', 'CT'], ['now_date', '20261021'], ['now_time', '090507'], ['name_alpha', 'Yamada^Tarou'], ['name_kanji', '山田^太郎'], ['name_kana', 'ﾔﾏﾀﾞ^ﾀﾛｳ'], ['name', 'Yamada^Tarou'], ['sex', 'M'], ['weight', '68.4'], ['height_cm', '172']];
   for (const [k, v] of INTS) $('#intvars').insertAdjacentHTML('beforeend', `<label>${k}<input type="number" data-int="${k}" value="${v}"></label>`);
   for (const [k, v] of STRS) $('#strvars').insertAdjacentHTML('beforeend', `<label>${k}<input type="text" data-str="${k}" value="${v}"></label>`);

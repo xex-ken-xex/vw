@@ -18,6 +18,7 @@ use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Series {
@@ -43,6 +44,10 @@ pub struct Study {
     pub series: Vec<Series>,
     /// 元の全検査の中での通し番号(0 始まり)
     pub ordinal: u64,
+    /// 照射(投与)イベントの UID(元の値)。線量 SR に書かれた順、SR にないものは画像の順で後ろに
+    pub events: Arc<Vec<String>>,
+    /// この検査の最初のイベントの、元の全イベントの中での通し番号(0 始まり)
+    pub event_base: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -81,6 +86,11 @@ pub struct Place {
     pub transfer_syntax: String,
     /// 前に読んだファイルと SOPInstanceUID が同じなら、その何個目か(1 始まり)。重ならなければ 0
     pub duplicate: u32,
+    /// 検査の照射(投与)イベント(Study::events)と、その最初の通し番号
+    pub events: Arc<Vec<String>>,
+    pub event_base: u64,
+    /// 照射イベントのレベルの規則を当てるときの、検査の中で何番目のイベントか(変数 `E`)
+    pub event: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -103,6 +113,8 @@ pub struct Counts {
     pub studies: u64,
     pub series: u64,
     pub images: u64,
+    /// 照射(投与)イベント。複製では、シリーズの複製ごとに 1 組になる
+    pub events: u64,
 }
 
 impl SourceTree {
@@ -114,6 +126,7 @@ impl SourceTree {
         for p in &self.patients {
             c.studies += p.studies.len() as u64;
             for s in &p.studies {
+                c.events += s.events.len() as u64;
                 c.series += s.series.len() as u64;
                 c.images += s.series.iter().map(|r| r.images as u64).sum::<u64>();
             }
@@ -135,6 +148,7 @@ impl SourceTree {
             studies: c.studies * p * s,
             series: c.series * p * s * r,
             images: c.images * p * s * r * i,
+            events: c.events * p * s * r,
         }
     }
 
@@ -179,6 +193,9 @@ impl SourceTree {
             sop_class: String::new(),
             transfer_syntax: String::new(),
             duplicate: 0,
+            events: s.events.clone(),
+            event_base: s.event_base,
+            event: 0,
         })
     }
 }
@@ -201,6 +218,9 @@ struct Record {
     sop_class: String,
     transfer_syntax: String,
     sop_instance: String,
+    /// 線量 SR に書かれたイベントの UID と、ヘッダにあるイベントの UID
+    sr_events: Vec<String>,
+    header_events: Vec<String>,
 }
 
 fn text(obj: &InMemDicomObject, tag: Tag, iso: Option<&Iso2022>) -> String {
@@ -328,6 +348,8 @@ fn read(path: &Path) -> Result<Record> {
         modality: t(tags::MODALITY),
         series_desc: t(tags::SERIES_DESCRIPTION),
         inst: t(tags::INSTANCE_NUMBER).trim().parse().ok(),
+        sr_events: crate::dose::sr_events(&obj),
+        header_events: crate::dose::header_events(&obj),
     })
 }
 
@@ -394,7 +416,8 @@ fn build(mut records: Vec<(PathBuf, Result<Record>)>) -> SourceTree {
         files: Vec<(Option<i64>, PathBuf, String, String, u32)>,
     }
     type SeriesMap = BTreeMap<String, SeriesAcc>;
-    type StudyMap = BTreeMap<String, (Study, SeriesMap)>;
+    /// (検査, シリーズ, SR のイベント, 画像のイベント)
+    type StudyMap = BTreeMap<String, (Study, SeriesMap, Vec<String>, Vec<String>)>;
     let mut patients: BTreeMap<(String, String), StudyMap> = BTreeMap::new();
     // 生年月日と性別は患者の中で最初に読めた値(患者を分ける鍵には入れない)
     let mut birth_and_sex: HashMap<(String, String), (String, String)> = HashMap::new();
@@ -438,19 +461,28 @@ fn build(mut records: Vec<(PathBuf, Result<Record>)>) -> SourceTree {
         let studies = patients
             .entry((r.patient_id.clone(), r.patient_name.clone()))
             .or_default();
-        let (study, series) = studies.entry(r.study_uid.clone()).or_insert_with(|| {
-            (
-                Study {
-                    uid: r.study_uid.clone(),
-                    id: r.study_id.clone(),
-                    date: r.study_date.clone(),
-                    description: r.study_desc.clone(),
-                    series: vec![],
-                    ordinal: 0,
-                },
-                SeriesMap::new(),
-            )
-        });
+        let (study, series, sr_events, image_events) =
+            studies.entry(r.study_uid.clone()).or_insert_with(|| {
+                (
+                    Study {
+                        uid: r.study_uid.clone(),
+                        id: r.study_id.clone(),
+                        date: r.study_date.clone(),
+                        description: r.study_desc.clone(),
+                        ..Study::default()
+                    },
+                    SeriesMap::new(),
+                    vec![],
+                    vec![],
+                )
+            });
+        for (from, to) in [(&r.sr_events, sr_events), (&r.header_events, image_events)] {
+            for e in from {
+                if !to.contains(e) {
+                    to.push(e.clone());
+                }
+            }
+        }
         if study.description.is_empty() {
             study.description = r.study_desc.clone();
         }
@@ -477,6 +509,7 @@ fn build(mut records: Vec<(PathBuf, Result<Record>)>) -> SourceTree {
             .push((r.inst, path, r.sop_class, r.transfer_syntax, duplicate));
     }
     let (mut ordinal, mut study_ordinal, mut series_ordinal): (u64, u64, u64) = (0, 0, 0);
+    let mut event_ordinal: u64 = 0;
     for (pi, ((id, name), studies)) in patients.into_iter().enumerate() {
         let (birth_date, sex) = birth_and_sex
             .remove(&(id.clone(), name.clone()))
@@ -488,7 +521,7 @@ fn build(mut records: Vec<(PathBuf, Result<Record>)>) -> SourceTree {
             sex,
             studies: vec![],
         };
-        let mut studies: Vec<(Study, SeriesMap)> = studies.into_values().collect();
+        let mut studies: Vec<_> = studies.into_values().collect();
         studies.sort_by(|a, b| {
             (a.0.date.as_str(), a.0.id.as_str(), a.0.uid.as_str()).cmp(&(
                 b.0.date.as_str(),
@@ -496,9 +529,17 @@ fn build(mut records: Vec<(PathBuf, Result<Record>)>) -> SourceTree {
                 b.0.uid.as_str(),
             ))
         });
-        for (si, (mut study, series)) in studies.into_iter().enumerate() {
+        for (si, (mut study, series, mut events, image_events)) in studies.into_iter().enumerate() {
             study.ordinal = study_ordinal;
             study_ordinal += 1;
+            for e in image_events {
+                if !events.contains(&e) {
+                    events.push(e);
+                }
+            }
+            study.event_base = event_ordinal;
+            event_ordinal += events.len() as u64;
+            study.events = Arc::new(events);
             let mut list: Vec<SeriesAcc> = series.into_values().collect();
             // シリーズ番号の順(読めない番号は後ろ)
             list.sort_by_key(|a| {
@@ -538,6 +579,9 @@ fn build(mut records: Vec<(PathBuf, Result<Record>)>) -> SourceTree {
                             sop_class,
                             transfer_syntax,
                             duplicate,
+                            events: study.events.clone(),
+                            event_base: study.event_base,
+                            event: 0,
                         },
                     );
                     ordinal += 1;
@@ -575,8 +619,40 @@ mod tests {
                 sop_class: "1.2.840.10008.5.1.4.1.1.2".into(),
                 transfer_syntax: "1.2.840.10008.1.2.1".into(),
                 sop_instance: format!("1.2.3.{pid}.{study}.{series}.{inst}"),
+                sr_events: vec![],
+                header_events: vec![],
             }),
         )
+    }
+
+    fn with_events(
+        mut r: (PathBuf, Result<Record>),
+        sr: &[&str],
+        header: &[&str],
+    ) -> (PathBuf, Result<Record>) {
+        if let Ok(rec) = &mut r.1 {
+            rec.sr_events = sr.iter().map(|s| s.to_string()).collect();
+            rec.header_events = header.iter().map(|s| s.to_string()).collect();
+        }
+        r
+    }
+
+    #[test]
+    fn events_follow_the_dose_report_and_then_images_and_are_numbered_across_studies() {
+        let t = build(vec![
+            with_events(rec("A", "s1", "r1", "1", 1), &[], &["e9"]),
+            with_events(rec("A", "s1", "r1", "1", 2), &[], &["e1"]),
+            with_events(rec("A", "s1", "r2", "2", 1), &["e1", "e2"], &[]),
+            with_events(rec("B", "s2", "r3", "1", 1), &[], &["e5"]),
+        ]);
+        let a = &t.patients[0].studies[0];
+        assert_eq!(*a.events, vec!["e1", "e2", "e9"]);
+        assert_eq!(a.event_base, 0);
+        assert_eq!(t.patients[1].studies[0].event_base, 3);
+        assert_eq!(t.counts().events, 4);
+        assert_eq!(t.planned(2, 1, 3, 5).events, 4 * 2 * 3);
+        let place = t.places.values().find(|p| p.patient == 1).unwrap();
+        assert_eq!((place.event_base, place.events.len()), (3, 1));
     }
 
     #[test]
@@ -624,7 +700,8 @@ mod tests {
                 patients: 2,
                 studies: 2,
                 series: 3,
-                images: 4
+                images: 4,
+                events: 0,
             }
         );
         assert_eq!(t.files, 4);
@@ -697,7 +774,8 @@ mod tests {
                 patients: 10,
                 studies: 40,
                 series: 120,
-                images: 3 * 10 * 2 * 3 * 4
+                images: 3 * 10 * 2 * 3 * 4,
+                events: 0,
             }
         );
     }

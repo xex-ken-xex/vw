@@ -60,6 +60,20 @@ fn typical_tags(level: Level) -> &'static [&'static str] {
             "StationName",
             "Manufacturer",
         ],
+        Level::Event => &[
+            "SR(MeanCTDIvol)",
+            "SR(DLP)",
+            "SR(SSDE)",
+            "SR(KVP)",
+            "SR(TubeCurrent)",
+            "SR(DAP)",
+            "SR(DoseRP)",
+            "SR(IrradiationDuration)",
+            "SR(AdministeredActivity)",
+            "SR(RadiopharmaceuticalStart)",
+            "CTDIvol",
+            "KVP",
+        ],
         Level::Image => &[
             "InstanceNumber",
             "ImageComments",
@@ -77,6 +91,7 @@ fn level_note(level: Level) -> &'static str {
         Level::Patient => "患者ごとに 1 つの値。同じ患者の全画像で同じになる",
         Level::Study => "検査ごとに 1 つの値。検査日・検査の説明・受付番号など",
         Level::Series => "シリーズごとに 1 つの値。シリーズの説明・部位・プロトコルなど",
+        Level::Event => "照射(投与)イベントごとに 1 つの値。線量 SR の SR(…) の項目と、同じイベントの画像のヘッダに書く",
         Level::Image => "画像ごとに 1 つの値。画像番号など",
     }
 }
@@ -116,6 +131,7 @@ fn var_help(name: &str) -> &'static str {
         "I" => "元の木での画像の番号(そのシリーズの中で InstanceNumber 順に 0 始まり)",
         "n" => "通し番号(1 始まり)。元の画像 → 患者 → 検査 → シリーズ → 画像の複製の順に振った、全出力で一意な番号",
         "inst" => "元の InstanceNumber + 画像の複製番号 × 10000。元の画像どうしの区別はこれが引き受ける",
+        "E" => "照射(投与)イベントの番号(元の検査の中で 0 始まり、線量 SR に書かれた順)。照射イベントのレベルだけで使える",
         "src_patient_id" => "元ファイルの PatientID",
         "src_patient_name" => "元ファイルの PatientName",
         "src_patient_birth_date" => "元ファイルの PatientBirthDate",
@@ -1547,7 +1563,7 @@ impl App {
                     ui.weak("元のディレクトリを読むと出る");
                     return;
                 };
-                let Some(a) = engine.csv_assignment(tag, tree) else {
+                let Some(a) = engine.csv_assignment(&tag, tree) else {
                     ui.weak("この規則は CSV の列を使っていない");
                     return;
                 };
@@ -2192,7 +2208,7 @@ impl App {
                         .corner_radius(2)
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            let old = before.as_ref().map(|b| b.get(&r.key));
+                            let old = before.as_ref().map(|b| r.key.tag().and_then(|t| b.get(&t)));
                             // 変数を当てて空になった値は、元にない要素なら作らない(書き出しと同じ)ので、変わらない
                             let absent_both = !r.creates_empty
                                 && matches!((&r.value, old), (Ok(v), Some(None)) if v.is_empty());
@@ -2493,6 +2509,7 @@ fn sample_value(name: &str, ix: Idx, place: &Place, serial: u64) -> Option<Strin
         "I" => place.image as i64,
         "n" => serial as i64,
         "inst" => 1 + ix.i as i64 * 10000,
+        "E" => place.event as i64,
         "src_patient_id" => return Some(format!("`{}`", place.patient_id)),
         "src_patient_name" => return Some(format!("`{}`", place.patient_name)),
         "src_patient_birth_date" => return Some(format!("`{}`", place.patient_birth_date)),

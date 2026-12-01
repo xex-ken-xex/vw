@@ -13,17 +13,27 @@ pub enum Level {
     Patient,
     Study,
     Series,
+    /// 照射(投与)イベント。線量 SR の中のイベントと、同じイベントの画像のヘッダに当たる。
+    /// 単位は、複製後の検査の中のシリーズの複製 r ごとの、元のイベント 1 つ
+    Event,
     Image,
 }
 
 impl Level {
-    pub const ALL: [Level; 4] = [Level::Patient, Level::Study, Level::Series, Level::Image];
+    pub const ALL: [Level; 5] = [
+        Level::Patient,
+        Level::Study,
+        Level::Series,
+        Level::Event,
+        Level::Image,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Level::Patient => "患者",
             Level::Study => "検査",
             Level::Series => "シリーズ",
+            Level::Event => "照射イベント",
             Level::Image => "画像",
         }
     }
@@ -33,6 +43,7 @@ impl Level {
             "patient" | "患者" => Some(Level::Patient),
             "study" | "検査" => Some(Level::Study),
             "series" | "シリーズ" => Some(Level::Series),
+            "event" | "照射イベント" | "イベント" => Some(Level::Event),
             "image" | "画像" => Some(Level::Image),
             _ => None,
         }
@@ -91,7 +102,7 @@ impl RuleSpec {
         }
     }
 
-    /// `タグ:レベル[@CSVのパス]=テンプレート`(レベルは patient / study / series / image)。
+    /// `タグ:レベル[@CSVのパス]=テンプレート`(レベルは patient / study / series / event / image)。
     /// パスに `=` を含む CSV は、この書き方では指定できない(プリセットに書く)。
     pub fn parse(spec: &str) -> Result<RuleSpec> {
         let (key, value) = spec
@@ -100,9 +111,10 @@ impl RuleSpec {
         let (head, csv) = key.split_once('@').unwrap_or((key, ""));
         let (tag, level) = head
             .split_once(':')
-            .with_context(|| format!("レベルが要る(patient / study / series / image)。例: PatientName:patient=…  ({spec})"))?;
-        let level = Level::parse(level)
-            .with_context(|| format!("レベルは patient / study / series / image: {level}"))?;
+            .with_context(|| format!("レベルが要る(patient / study / series / event / image)。例: PatientName:patient=…  ({spec})"))?;
+        let level = Level::parse(level).with_context(|| {
+            format!("レベルは patient / study / series / event / image: {level}")
+        })?;
         Ok(RuleSpec {
             csv: csv.trim().to_string(),
             ..RuleSpec::new(tag.trim(), level, value)

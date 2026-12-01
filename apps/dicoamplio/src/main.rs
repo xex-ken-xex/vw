@@ -9,6 +9,7 @@
 mod about;
 mod charset;
 mod config;
+mod dose;
 mod engine;
 #[cfg(feature = "gui")]
 mod fonts;
@@ -83,7 +84,7 @@ struct Args {
     /// シリーズあたりの画像の複製数(元の各画像をこの数に増やす)
     #[arg(long)]
     images: Option<u32>,
-    /// タグの規則 `タグ:レベル=テンプレート`(タグは PatientName か (0010,0010)、レベルは patient / study / series / image)。
+    /// タグの規則 `タグ:レベル=テンプレート`(タグは PatientName か (0010,0010)、線量 SR の項目は SR(MeanCTDIvol) か SR(DCM,113830)、レベルは patient / study / series / event / image)。
     /// そのタグ専用の CSV は `タグ:レベル@CSV=テンプレート`。複数指定可
     #[arg(long = "set", value_name = "TAG:LEVEL[@CSV]=TEMPLATE")]
     sets: Vec<String>,
