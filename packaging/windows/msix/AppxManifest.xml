@@ -83,6 +83,19 @@
               <uap:FileType>.dng</uap:FileType>
               <uap:FileType>.zip</uap:FileType>
               <uap:FileType>.7z</uap:FileType>
+              <uap:FileType>.tar</uap:FileType>
+              <uap:FileType>.tgz</uap:FileType>
+              <uap:FileType>.nc</uap:FileType>
+              <uap:FileType>.nc4</uap:FileType>
+              <uap:FileType>.cdf</uap:FileType>
+              <uap:FileType>.netcdf</uap:FileType>
+              <uap:FileType>.h5</uap:FileType>
+              <uap:FileType>.hdf5</uap:FileType>
+              <uap:FileType>.he5</uap:FileType>
+              <uap:FileType>.hdf</uap:FileType>
+              <uap:FileType>.hdf4</uap:FileType>
+              <uap:FileType>.h4</uap:FileType>
+              <uap:FileType>.he2</uap:FileType>
             </uap:SupportedFileTypes>
           </uap:FileTypeAssociation>
         </uap:Extension>
