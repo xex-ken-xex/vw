@@ -45,6 +45,18 @@ pub use sky::{
     ImageHeader, Sky, header_of_file, image_headers_of_file, pixel_map, sky, wcs_through,
 };
 pub use stretch::Stretch;
+
+/// FITS のカードを引く `lookup` の WCS で、画素ごとの空の座標を出す。WCS がなければ `None`。
+/// FITS でない形式（ASDF の Roman のモザイク）が、自分の座標を FITS のカードに読み替えて使う。
+/// `height` は画像の高さ、`flipped` は表示で上下を返したか。
+pub fn sky_map(
+    lookup: &dyn Fn(&str) -> Option<String>,
+    height: usize,
+    flipped: bool,
+) -> Option<Arc<dyn vw_core::sky::SkyMap>> {
+    sky::ImageSky::read(lookup, height, flipped)
+        .map(|s| Arc::new(s) as Arc<dyn vw_core::sky::SkyMap>)
+}
 pub use write::encode;
 
 /// 表示の決め方。設定画面で変える。

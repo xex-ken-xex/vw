@@ -121,7 +121,8 @@ use std::time::Instant;
 use vw_core::Registry;
 
 /// 組み込みのデコーダプラグインを登録する。新しい形式はここに 1 行足す。
-/// `fits` は FITS のプラグインと共有する、設定画面で変える表示と校正の決め方と、ファイルごとに選んだ HDU。
+/// `fits` は FITS と ASDF のプラグインと共有する、設定画面で変える表示と校正の決め方と、ファイルごとに
+/// 選んだ HDU と配列。
 /// `netcdf` は NetCDF のプラグインと共有する表示の決め方と、ファイルごとに選んだ変数と、
 /// HDF として開く拡張子。
 fn registry(fits: &app::FitsShared, netcdf: &app::NetcdfShared) -> Registry {
@@ -135,6 +136,10 @@ fn registry(fits: &app::FitsShared, netcdf: &app::NetcdfShared) -> Registry {
     registry.register(Arc::new(
         vw_fits::FitsPlugin::new(fits.0.clone(), fits.1.clone()).with_choices(fits.2.clone()),
     ));
+    registry.register(Arc::new(vw_asdf::AsdfPlugin::new(
+        fits.0.clone(),
+        fits.3.clone(),
+    )));
     registry.register(Arc::new(
         vw_netcdf::NetcdfPlugin::new(netcdf.0.clone(), netcdf.1.clone())
             .with_hdf_extensions(netcdf.2.clone()),

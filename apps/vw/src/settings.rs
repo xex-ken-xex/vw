@@ -1458,6 +1458,8 @@ pub struct PipelineSettings {
     pub gauge_on_gray: bool,
     /// TOML では表になるので、値の項目より後に置く。
     pub fits: ColorNode,
+    /// ASDF の天体の画像。黒と白は FITS の設定を使うが、色の表は FITS と別に選べる。
+    pub asdf: ColorNode,
     pub netcdf: ColorNode,
     pub dicom: DicomColorNodes,
     /// ほかの形式の灰色の画像（16bit の PNG や TIFF など）。
@@ -1472,6 +1474,7 @@ impl Default for PipelineSettings {
             gauge_side: GaugeSide::Right,
             gauge_on_gray: false,
             fits: ColorNode::new(true, "inferno"),
+            asdf: ColorNode::new(true, "inferno"),
             netcdf: ColorNode::new(true, "viridis"),
             dicom: DicomColorNodes {
                 color_node: false,
@@ -1528,6 +1531,7 @@ impl PipelineSettings {
             gauge_side,
             gauge_on_gray,
             fits: ColorNode::read(r, "pipeline.fits", &d.fits, &palettes),
+            asdf: ColorNode::read(r, "pipeline.asdf", &d.asdf, &palettes),
             netcdf: ColorNode::read(r, "pipeline.netcdf", &d.netcdf, &palettes),
             dicom: DicomColorNodes {
                 color_node: dicom.color_node,

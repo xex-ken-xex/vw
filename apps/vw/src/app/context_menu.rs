@@ -461,7 +461,7 @@ fn entry_shows(entry: Entry, target: &Target, cx: &MenuContext) -> bool {
     }
 }
 
-/// ファイルの中で見られるもの（NetCDF の変数、FITS の HDU）の名前。メタデータの一覧から。
+/// ファイルの中で見られるもの（NetCDF の変数、FITS の HDU、ASDF の配列）の名前。メタデータの一覧から。
 fn parts(kind: PartKind, meta: &vw_core::Metadata) -> Vec<&str> {
     meta.entries
         .iter()
@@ -488,7 +488,7 @@ fn variable_item(ui: &mut egui::Ui, cx: &MenuContext, target: &Target, out: &mut
             // HDU は名前だけでは見分けにくい（SCI と ERR は同じ大きさ、モザイクは同じ名前が並ぶ）ので、
             // 大きさと型を右に添える。NetCDF の変数の説明は長いので、指したときだけ出す。
             let right = match kind {
-                PartKind::Hdu => detail,
+                PartKind::Hdu | PartKind::Array => detail,
                 PartKind::Variable => "",
             };
             let label = crate::i18n::tr_text(cx.lang, name);

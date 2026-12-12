@@ -204,7 +204,9 @@ impl VwApp {
     }
 
     pub(super) fn reload_fits_slots(&mut self) {
-        self.reload_plugin_slots("FITS");
+        self.reload_plugin_slots(vw_fits::NAME);
+        // ASDF も FITS の表示の決め方を使う。
+        self.reload_plugin_slots(vw_asdf::NAME);
     }
 
     /// プラグイン `plugin` で読んだ、表示中の画像を読み直す。

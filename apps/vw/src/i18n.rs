@@ -3164,6 +3164,8 @@ const JA: &[(&str, &str)] = &[
     ),
     ("DICOM PT", "DICOM の PT"),
     ("FITS images", "FITS の画像"),
+    ("ASDF images", "ASDF の画像"),
+    ("ASDF array", "ASDF の配列"),
     ("DICOM images", "DICOM の画像"),
     ("Other gray images", "ほかのグレーの画像"),
     ("Insert from the start", "初めから入れる"),
@@ -3184,6 +3186,10 @@ const JA: &[(&str, &str)] = &[
     (
         "Astronomy images: insert the color map stage from the start, and its color map.",
         "天体の画像: カラーマップの段を初めから入れるかと、そのカラーマップ。",
+    ),
+    (
+        "Astronomy images in ASDF (such as Roman): insert the color map stage from the start, and its color map. Black and white, row order and the missing color follow the FITS settings.",
+        "ASDF の天体の画像（Roman など）: カラーマップの段を初めから入れるかと、そのカラーマップ。黒と白、上下の向き、欠損の色は FITS の設定に従います。",
     ),
     (
         "Gray DICOM images other than the subtypes below (CT, MR, X-ray and so on): insert the color map stage from the start, and its color map.",
@@ -3669,9 +3675,10 @@ const JA: &[(&str, &str)] = &[
     ("ROI graph", "ROI のグラフ"),
     ("Reading frames", "フレームを読んでいます"),
     ("Show/hide ROI graph", "ROI のグラフの表示/非表示"),
-    ("Next variable or HDU", "次の変数・HDU"),
-    ("Previous variable or HDU", "前の変数・HDU"),
+    ("Next variable, HDU or array", "次の変数・HDU・配列"),
+    ("Previous variable, HDU or array", "前の変数・HDU・配列"),
     ("Variable", "変数"),
+    ("Array", "配列"),
     (
         "Earth science data (NetCDF, HDF)",
         "地球科学のデータ (NetCDF・HDF)",

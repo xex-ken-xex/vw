@@ -17,6 +17,8 @@ pub const SUGGESTED_PALETTE: &str = "Suggested color map";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Fits,
+    /// ASDF（Roman などの天体の画像）。
+    Asdf,
     Netcdf,
     /// DICOM の PT（PET）。
     DicomPt,
@@ -29,6 +31,7 @@ impl Kind {
     pub fn of(plugin: &str, meta: &Metadata) -> Self {
         match plugin {
             "FITS" => Kind::Fits,
+            vw_asdf::NAME => Kind::Asdf,
             vw_netcdf::NAME => Kind::Netcdf,
             "DICOM" if meta.get("DICOM", "Modality").map(str::trim) == Some("PT") => Kind::DicomPt,
             "DICOM" => Kind::Dicom,
@@ -40,6 +43,7 @@ impl Kind {
     pub fn title(self) -> &'static str {
         match self {
             Kind::Fits => "FITS",
+            Kind::Asdf => "ASDF",
             Kind::Netcdf => "NetCDF",
             Kind::DicomPt => "DICOM PT",
             Kind::Dicom => "DICOM",
@@ -53,7 +57,7 @@ impl Kind {
 pub struct Rules {
     palettes: Vec<Arc<Palette>>,
     /// 種類ごとに初めから入れる表。`None` は入れない。
-    defaults: [(Kind, Option<String>); 5],
+    defaults: [(Kind, Option<String>); 6],
     /// DICOM の Supplemental Palette の色を出すか。
     supplemental_palette: bool,
 }
@@ -71,6 +75,7 @@ impl Rules {
             palettes,
             defaults: [
                 (Kind::Fits, node(s.fits.color_node, &s.fits.palette)),
+                (Kind::Asdf, node(s.asdf.color_node, &s.asdf.palette)),
                 (Kind::Netcdf, node(s.netcdf.color_node, &s.netcdf.palette)),
                 (
                     Kind::DicomPt,
@@ -352,9 +357,19 @@ mod tests {
     #[test]
     fn kinds_follow_the_format_and_the_dicom_modality() {
         assert_eq!(Kind::of("FITS", &Metadata::default()), Kind::Fits);
+        assert_eq!(Kind::of(vw_asdf::NAME, &Metadata::default()), Kind::Asdf);
         assert_eq!(Kind::of("DICOM", &dicom("PT")), Kind::DicomPt);
         assert_eq!(Kind::of("DICOM", &dicom("CT")), Kind::Dicom);
         assert_eq!(Kind::of("PNG", &Metadata::default()), Kind::Gray);
+    }
+
+    #[test]
+    fn asdf_images_get_their_own_color_map_setting() {
+        let mut s = PipelineSettings::default();
+        assert_eq!(Rules::new(&s).default_for(Kind::Asdf), Some("inferno"));
+        s.asdf.palette = "viridis".into();
+        assert_eq!(Rules::new(&s).default_for(Kind::Asdf), Some("viridis"));
+        assert_eq!(Rules::new(&s).default_for(Kind::Fits), Some("inferno"));
     }
 
     #[test]

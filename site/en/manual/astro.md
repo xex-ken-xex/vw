@@ -59,6 +59,19 @@ Files from cameras with several detectors (CCDs) give the place of each HDU in t
 - To turn this off, clear **Detector mosaics as one image** (`fits.mosaic`) in the settings. **Mosaic** can still be chosen from right-click **HDU**
 - Darks and flats are not applied to the assembled image
 
+## ASDF files
+
+ASDF files (`.asdf`), used by the Roman Space Telescope and others, open too. An ASDF file is a tree written in YAML followed by the data of its arrays.
+
+- Every numeric array with two or more dimensions in the tree becomes an image. Roman files show `roman.data` (the science image) first; other files show the array with the largest plane first
+- **N** / **Shift+N** switch to the next / previous array (the same keys as FITS HDUs). Right-click **Array** lists them with their sizes and types
+- Arrays with three or more dimensions go in one slot and are stepped with the wheel
+- Black and white, row order and the missing color follow the **Astronomy images (FITS)** settings. The color map can be chosen apart from FITS with **ASDF images** (`pipeline.asdf`) in the **Pixel pipeline** settings
+- The metadata shows the file version and the shown array (**ASDF**), the arrays to choose from (**ASDF arrays**) and every value of the tree (**ASDF tree**, with keys like `roman.meta.exposure.start_time`)
+- Roman mosaics (L3) give sky coordinates at the cross from `meta.wcsinfo` and show on the [sky chart](#see-what-you-captured-on-a-sky-chart). The same values written as FITS cards (**FITS WCS from ASDF**) are in the metadata, so color composition and stitching can use them
+- Single detector images (L2) show only the outline of what they captured (`s_region`) on the sky chart. The exact coordinates of each pixel are in the gwcs (the distortion transforms), which vw does not read yet
+- Only files with the `.asdf` extension that start with `#ASDF` are opened
+
 ## View tables
 
 FITS tables (`BINTABLE` and ASCII `TABLE`) are drawn as a table inside the slot. Catalog and spectrum files without an image open on their first table. In files with both images and tables, switch to a table with right-click **HDU** or **N**.
