@@ -124,7 +124,17 @@ pub struct FitsPlugin {
     calibration: Calibration,
     cube_windows: CubeWindows,
     choices: Choices,
+    embedded_asdf: Option<EmbeddedReader>,
 }
+
+/// FITS の中の ASDF（[`ASDF_EXTNAME`] の HDU のバイト）を読んで、メタデータに足すもの。
+///
+/// ASDF の読み込みは別のクレート（vw-asdf）にあり、それが FITS の WCS を使うので、
+/// ここから呼ぶと依存が輪になる。アプリが差し込む。
+pub type EmbeddedReader = Arc<dyn Fn(&[u8], &mut Metadata) + Send + Sync>;
+
+/// JWST などが座標の変換（gwcs）とメタデータを ASDF で入れておく表の HDU の名前。
+pub const ASDF_EXTNAME: &str = "ASDF";
 
 impl FitsPlugin {
     pub fn new(options: SharedOptions, calibration: Calibration) -> Self {
@@ -133,6 +143,26 @@ impl FitsPlugin {
             calibration,
             cube_windows: CubeWindows::default(),
             choices: Choices::default(),
+            embedded_asdf: None,
+        }
+    }
+
+    /// FITS の中の ASDF を読むものを差し込む。
+    pub fn with_embedded_asdf(mut self, reader: EmbeddedReader) -> Self {
+        self.embedded_asdf = Some(reader);
+        self
+    }
+
+    /// ASDF の HDU があれば、その中身を `meta` に足す。
+    fn push_embedded_asdf(&self, data: &[u8], meta: &mut Metadata) {
+        let Some(reader) = &self.embedded_asdf else {
+            return;
+        };
+        let Ok(hdus) = header::hdus(data) else {
+            return;
+        };
+        if let Some(bytes) = hdus.iter().find_map(|h| embedded_asdf(data, h)) {
+            reader(bytes, meta);
         }
     }
 
@@ -228,14 +258,17 @@ impl DecoderPlugin for FitsPlugin {
     }
 
     fn decode_frame(&self, data: &[u8], frame: usize) -> Result<VwImage, DecodeError> {
-        decode_with(
-            &gunzip(data)?,
+        let file = gunzip(data)?;
+        let mut img = decode_with(
+            &file,
             frame,
             self.options.get(),
             None,
             Some(&self.cube_windows),
             self.choices.get(data),
-        )
+        )?;
+        self.push_embedded_asdf(&file, &mut img.metadata);
+        Ok(img)
     }
 
     fn decode_frame_at(
@@ -244,28 +277,43 @@ impl DecoderPlugin for FitsPlugin {
         data: &[u8],
         frame: usize,
     ) -> Result<VwImage, DecodeError> {
-        decode_with(
-            &gunzip(data)?,
+        let file = gunzip(data)?;
+        let mut img = decode_with(
+            &file,
             frame,
             self.options.get(),
             Some((&self.calibration, path)),
             Some(&self.cube_windows),
             self.choices.get(data),
-        )
+        )?;
+        self.push_embedded_asdf(&file, &mut img.metadata);
+        Ok(img)
     }
 
     fn read_metadata(&self, data: &[u8]) -> Result<Metadata, DecodeError> {
         let chosen = self.choices.get(data);
         let data = gunzip(data)?;
         let hdus = header::hdus(&data)?;
-        Ok(
-            match find_target(&hdus, chosen, self.options.get().mosaic)? {
-                Target::Image(image) => metadata(&hdus, &image, 0),
-                Target::Table(index) => table_metadata(&hdus, index, None),
-                Target::Mosaic(layout) => mosaic_metadata(&hdus, &layout, None),
-            },
-        )
+        let mut meta = match find_target(&hdus, chosen, self.options.get().mosaic)? {
+            Target::Image(image) => metadata(&hdus, &image, 0),
+            Target::Table(index) => table_metadata(&hdus, index, None),
+            Target::Mosaic(layout) => mosaic_metadata(&hdus, &layout, None),
+        };
+        self.push_embedded_asdf(&data, &mut meta);
+        Ok(meta)
     }
+}
+
+/// `hdu` が ASDF を入れた表（`EXTNAME = 'ASDF'` の BINTABLE、1 行 1 列のバイトの列）なら、
+/// その ASDF のバイト。列の幅（`NAXIS1`）が ASDF のファイル全体。
+fn embedded_asdf<'a>(data: &'a [u8], hdu: &Hdu) -> Option<&'a [u8]> {
+    if hdu.xtension() != Some("BINTABLE") || hdu.get("EXTNAME").map(str::trim) != Some(ASDF_EXTNAME)
+    {
+        return None;
+    }
+    let width = usize::try_from(hdu.int("NAXIS1")?).ok()?;
+    let bytes = data.get(hdu.data_start..hdu.data_start.checked_add(width)?)?;
+    bytes.starts_with(b"#ASDF ").then_some(bytes)
 }
 
 /// gzip で固めたファイルを展開する。そうでなければそのまま。

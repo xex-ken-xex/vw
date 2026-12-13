@@ -115,5 +115,26 @@ b[at + 6 + 24 : at + 6 + 32] = struct.pack(">Q", 1000)
 with open(p, "wb") as fh:
     fh.write(b)
 
+# JWST に似せた FITS。SCI の画像と、ASDF を入れた表の HDU（stdatamodels と同じ形:
+# EXTNAME = 'ASDF' の BINTABLE、1 行、ASDF_METADATA の列にファイル全体のバイト）。
+# 配列は FITS の HDU を指す（source: fits:SCI,1）。
+from astropy.io import fits  # noqa: E402
+
+embedded = (
+    "#ASDF 1.0.0\n#ASDF_STANDARD 1.5.0\n%YAML 1.1\n%TAG ! tag:stsci.edu:asdf/\n"
+    "--- !core/asdf-1.1.0\n"
+    "data: !core/ndarray-1.0.0 {source: 'fits:SCI,1', datatype: float32, byteorder: big,"
+    " shape: [20, 30]}\n"
+    "meta:\n  instrument: {name: NIRCAM, detector: NRCA1}\n"
+    "  exposure: {start_time: 60000.5}\n...\n"
+).encode()
+column = fits.Column(name="ASDF_METADATA", format=f"{len(embedded)}B",
+                     array=np.frombuffer(embedded, np.uint8)[None, :])
+fits.HDUList([
+    fits.PrimaryHDU(),
+    fits.ImageHDU(np.arange(600, dtype=np.float32).reshape(20, 30), name="SCI"),
+    fits.BinTableHDU.from_columns([column], name="ASDF"),
+]).writeto(os.path.join(out, "jwst_like.fits"), overwrite=True)
+
 with open(os.path.join(out, "expected-values.txt"), "w") as fh:
     fh.write("\n".join(expected) + "\n")

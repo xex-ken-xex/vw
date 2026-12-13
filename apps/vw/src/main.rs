@@ -134,7 +134,9 @@ fn registry(fits: &app::FitsShared, netcdf: &app::NetcdfShared) -> Registry {
     registry.register(Arc::new(vw_gif::GifPlugin::default()));
     registry.register(Arc::new(vw_tiff::TiffPlugin));
     registry.register(Arc::new(
-        vw_fits::FitsPlugin::new(fits.0.clone(), fits.1.clone()).with_choices(fits.2.clone()),
+        vw_fits::FitsPlugin::new(fits.0.clone(), fits.1.clone())
+            .with_choices(fits.2.clone())
+            .with_embedded_asdf(Arc::new(vw_asdf::push_embedded)),
     ));
     registry.register(Arc::new(vw_asdf::AsdfPlugin::new(
         fits.0.clone(),

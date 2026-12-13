@@ -254,3 +254,47 @@ fn the_sky_outline_needs_only_the_tree_part_of_the_file() {
     assert!((sky(head).unwrap().center[1] + 30.0).abs() < 1e-3);
     assert_eq!(start_time(head).as_deref(), Some("2027-03-01T00:00:00"));
 }
+
+#[test]
+fn asdf_inside_a_fits_file_adds_its_tree_to_the_metadata() {
+    let data = fixture("jwst_like.fits");
+    let plugin = vw_fits::FitsPlugin::new(
+        vw_fits::SharedOptions::default(),
+        vw_fits::Calibration::default(),
+    )
+    .with_embedded_asdf(Arc::new(push_embedded));
+    let img = plugin.decode(&data).unwrap();
+    assert_eq!((img.width, img.height), (30, 20));
+    assert_eq!(
+        img.metadata.get(TREE_GROUP, "meta.instrument.detector"),
+        Some("NRCA1")
+    );
+    assert_eq!(
+        img.metadata.get(TREE_GROUP, "data"),
+        Some("ndarray 20 × 30 float32")
+    );
+    let meta = plugin.read_metadata(&data).unwrap();
+    assert_eq!(
+        meta.get(TREE_GROUP, "meta.exposure.start_time"),
+        Some("60000.5")
+    );
+}
+
+#[test]
+fn fits_without_the_reader_or_without_asdf_keeps_its_metadata_unchanged() {
+    let data = fixture("jwst_like.fits");
+    let plain = vw_fits::FitsPlugin::new(
+        vw_fits::SharedOptions::default(),
+        vw_fits::Calibration::default(),
+    );
+    let img = plain.decode(&data).unwrap();
+    assert!(img.metadata.entries.iter().all(|(g, _, _)| g != TREE_GROUP));
+}
+
+#[test]
+fn a_broken_embedded_asdf_is_reported_as_a_read_problem() {
+    let mut meta = Metadata::default();
+    push_embedded(b"#ASDF 1.0.0\n%YAML 1.1\n--- [unclosed\n...\n", &mut meta);
+    assert!(meta.entries.is_empty());
+    assert_eq!(meta.problems.len(), 1);
+}

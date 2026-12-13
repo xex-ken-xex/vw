@@ -44,6 +44,7 @@ JWST and HST images and mosaic camera images hold several image HDUs (extensions
 - Black and white are chosen again for each HDU. Black and white set by hand are not carried to the next HDU (errors and flags have different ranges from the image)
 - Darks and flats are applied only to the image shown first
 - The metadata shows the primary's cards, the cards of the HDU on show (**FITS HDU n**) and the list of HDUs to choose from (**FITS HDUs**)
+- When a file holds an HDU with ASDF inside (a table with `EXTNAME` `ASDF`, as JWST files do for coordinate transforms and metadata), the values of that tree also show under **ASDF tree** (the same keys as [ASDF files](#asdf-files))
 
 ### See detectors as one image
 
