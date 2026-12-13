@@ -18,6 +18,7 @@
 | `roman_l2.asdf` | Roman の検出器 1 枚（L2）に似せたもの。`wfi_image` のタグ、`wcsinfo` は `s_region` の多角形だけ |
 | `truncated.asdf` | `plain.asdf` の最後の 100 バイトを切ったもの（エラーになり、落ちないこと） |
 | `bomb.asdf` | zlib のブロックの「展開した大きさ」を 1000 バイトに書き換えたもの（展開を止めてエラーになること） |
+| `jwst_like.fits` | JWST に似せた FITS。SCI の画像と、ASDF を入れた表の HDU（`EXTNAME = 'ASDF'`、配列は `source: fits:SCI,1` で FITS を指す）。ASDF のツリーが FITS のメタデータに足されること |
 | `expected-values.txt` | 上の配列を numpy で読んだときの形、最初の面の合計（NaN を除く）、最初の値、最後の面の最後の値 |
 
 値はどれも作り物です（乱数の種は固定）。Roman のタグと鍵は、Roman のデータモデル（spacetelescope/rad、BSD-3-Clause）の並びをまねただけで、Roman のデータそのものは入っていません。
@@ -27,7 +28,7 @@
 ### 前提
 
 - Python 3.10 以上
-- `pip install asdf lz4 numpy`（作ったときは asdf 6.0.0、numpy 2.5.5）
+- `pip install asdf lz4 numpy astropy`（作ったときは asdf 6.0.0、numpy 2.5.5）
 
 ### 使い方
 

@@ -88,6 +88,20 @@ pub fn sky(data: &[u8]) -> Option<vw_fits::Sky> {
     wcs::sky(tree, size)
 }
 
+/// FITS の中に入れた ASDF（JWST の `ASDF` の HDU）のツリーを、[`TREE_GROUP`] に足す。
+/// 配列は FITS の HDU を指す（`source: fits:SCI,1`）ので読まず、ツリーの値だけを出す。
+/// 読めなければ、読めなかったことを `meta` の読み取りの問題に残す。
+pub fn push_embedded(bytes: &[u8], meta: &mut Metadata) {
+    match file::open(bytes) {
+        Ok(file) => {
+            if let Some(tree) = &file.tree {
+                meta::tree(meta, TREE_GROUP, tree);
+            }
+        }
+        Err(e) => meta.problem(TREE_GROUP, "", e),
+    }
+}
+
 /// ファイルの先頭からツリーの終わりまで。星図のように配列の要らない読み手が、数百 MB の
 /// ファイルを全部読まずに済むように。ツリーの終わりが見つからなければ全部。
 pub fn read_tree_part(path: &Path) -> std::io::Result<Vec<u8>> {
