@@ -198,6 +198,8 @@ pub struct VwApp {
     netcdf_choices: vw_netcdf::Choices,
     /// ファイルごとに選んだ FITS の HDU（FITS のプラグインと共有する）。
     fits_choices: vw_fits::Choices,
+    /// ファイルごとに選んだ ASDF の配列（ASDF のプラグインと共有する）。
+    asdf_choices: vw_asdf::Choices,
     /// HDF として開く拡張子（プラグインと共有）と、その式。変わったときだけフォルダを読み直すため。
     hdf_extensions: vw_netcdf::HdfExtensions,
     hdf_pattern: String,
@@ -648,11 +650,13 @@ pub fn group_metadata(entries: &[(String, String, String)]) -> Vec<(&str, Vec<(&
     groups
 }
 
-/// FITS のプラグインとアプリで共有するもの。表示の決め方、校正、ファイルごとに選んだ HDU。
+/// 天体の画像のプラグイン（FITS と ASDF）とアプリで共有するもの。表示の決め方（ASDF も同じものを
+/// 使う）、校正、ファイルごとに選んだ FITS の HDU と ASDF の配列。
 pub type FitsShared = (
     vw_fits::SharedOptions,
     vw_fits::Calibration,
     vw_fits::Choices,
+    vw_asdf::Choices,
 );
 
 /// NetCDF のプラグインとアプリで共有するもの。表示の決め方、ファイルごとに選んだ変数、
@@ -667,7 +671,7 @@ impl VwApp {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
         registry: Registry,
-        (fits, calibration, fits_choices): FitsShared,
+        (fits, calibration, fits_choices, asdf_choices): FitsShared,
         (netcdf, netcdf_choices, hdf_extensions): NetcdfShared,
         initial: Vec<PathBuf>,
         started: Instant,
@@ -825,6 +829,7 @@ impl VwApp {
             netcdf,
             netcdf_choices,
             fits_choices,
+            asdf_choices,
             hdf_extensions,
             hdf_pattern: settings.settings.netcdf.hdf_extensions.clone(),
             calibration_logged: Default::default(),

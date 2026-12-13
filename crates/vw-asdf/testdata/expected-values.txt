@@ -1,0 +1,16 @@
+plain.asdf sci shape=48x64 sum0=33019392.000000 first0=0.000000 last=21497.000000
+plain.asdf f32 shape=32x40 sum0=-57.634580 first0=0.345584 last=-0.302082
+plain.asdf be shape=32x40 sum0=-57.634580 first0=0.345584 last=-0.302082
+plain.asdf cube shape=3x20x30 sum0=179700.000000 first0=0.000000 last=1799.000000
+zlib.asdf sci shape=48x64 sum0=33019392.000000 first0=0.000000 last=21497.000000
+zlib.asdf cube shape=3x20x30 sum0=179700.000000 first0=0.000000 last=1799.000000
+bzp2.asdf sci shape=48x64 sum0=33019392.000000 first0=0.000000 last=21497.000000
+bzp2.asdf cube shape=3x20x30 sum0=179700.000000 first0=0.000000 last=1799.000000
+lz4.asdf sci shape=48x64 sum0=33019392.000000 first0=0.000000 last=21497.000000
+lz4.asdf cube shape=3x20x30 sum0=179700.000000 first0=0.000000 last=1799.000000
+inline.asdf small shape=2x3 sum0=15.000000 first0=0.000000 last=5.000000
+float16.asdf err shape=3x4 sum0=16.500000 first0=0.000000 last=2.750000
+stream.asdf s shape=5x10 sum0=100.000000 first0=0.000000 last=4.000000
+strided.asdf v shape=3x3 sum0=126.000000 first0=6.000000 last=22.000000
+roman_l3.asdf roman.data shape=100x120 sum0=1000.000000 first0=0.000000 last=0.000000
+roman_l2.asdf roman.data shape=64x64 sum0=-16.345035 first0=1.740121 last=-1.298531

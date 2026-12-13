@@ -867,6 +867,13 @@ const ITEMS: &[Item] = &[
     },
     Item {
         section: Section::Pipeline,
+        key: "pipeline.asdf",
+        title: "ASDF images",
+        description: "Astronomy images in ASDF (such as Roman): insert the color map stage from the start, and its color map. Black and white, row order and the missing color follow the FITS settings.",
+        widget: pipeline_asdf_widget,
+    },
+    Item {
+        section: Section::Pipeline,
         key: "pipeline.netcdf",
         title: "NetCDF data",
         description: "Grids of earth science data (weather, climate, ocean): insert the color map stage from the start, and its color map.",
@@ -2290,6 +2297,11 @@ fn color_node_widget(
 fn pipeline_fits_widget(s: &mut Settings, ui: &mut egui::Ui, lang: Language) -> bool {
     let p = &mut s.pipeline;
     color_node_widget(&mut p.fits, &p.palettes, "pipeline.fits", ui, lang)
+}
+
+fn pipeline_asdf_widget(s: &mut Settings, ui: &mut egui::Ui, lang: Language) -> bool {
+    let p = &mut s.pipeline;
+    color_node_widget(&mut p.asdf, &p.palettes, "pipeline.asdf", ui, lang)
 }
 
 fn pipeline_netcdf_widget(s: &mut Settings, ui: &mut egui::Ui, lang: Language) -> bool {

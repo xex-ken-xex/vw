@@ -852,6 +852,18 @@ fn file_name(path: &Path) -> String {
         .into_owned()
 }
 
+/// ASDF のファイルの枠（Roman の `wcsinfo`）。枠はツリーだけで決まるので、配列のブロックは読まない。
+fn asdf_item(path: &Path) -> std::io::Result<Option<Item>> {
+    let data = vw_asdf::read_tree_part(path)?;
+    Ok(vw_asdf::sky(&data).map(|sky| Item {
+        path: path.to_path_buf(),
+        sky,
+        object: None,
+        taken: vw_asdf::start_time(&data),
+        kind: Kind::File,
+    }))
+}
+
 /// FITS の拡張子か。星図はヘッダしか読まないので、ほかの形式は開かずに飛ばす。
 fn is_fits_path(path: &Path) -> bool {
     let name = path.to_string_lossy().to_lowercase();
@@ -875,12 +887,20 @@ fn start_scan(source: Source, registry: Registry, order: ListOrder, ctx: &egui::
                 let images: Vec<PathBuf> = crate::tree::list_folder(&dir, &registry, order)
                     .images
                     .into_iter()
-                    .filter(|p| is_fits_path(p))
+                    .filter(|p| is_fits_path(p) || vw_asdf::has_asdf_extension(p))
                     .collect();
                 send(Found::Total(images.len()));
                 for path in images {
                     if stop.load(Ordering::Relaxed) {
                         return;
+                    }
+                    if vw_asdf::has_asdf_extension(&path) {
+                        match asdf_item(&path) {
+                            Ok(item) => item.into_iter().for_each(|i| send(Found::Item(i))),
+                            Err(e) => send(Found::Problem(format!("{}: {e}", path.display()))),
+                        }
+                        send(Found::Step);
+                        continue;
                     }
                     match vw_fits::image_headers_of_file(&path) {
                         Ok(headers) => {
@@ -1033,6 +1053,15 @@ mod tests {
         let path = std::env::temp_dir().join(format!("vw-sky-{}-{name}", std::process::id()));
         std::fs::write(&path, file).unwrap();
         path
+    }
+
+    #[test]
+    fn roman_detector_files_are_drawn_from_their_footprint() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../crates/vw-asdf/testdata/roman_l2.asdf");
+        let item = asdf_item(&path).unwrap().expect("footprint");
+        assert_eq!(item.sky.outline.len(), 4);
+        assert!(item.sky.certain);
     }
 
     #[test]

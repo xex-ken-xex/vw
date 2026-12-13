@@ -684,7 +684,8 @@ impl VwApp {
         let file = frames::file_of(&shown.path);
         let frame = match kind {
             PartKind::Variable => frames::split(&shown.path).map_or(0, |(_, i)| i),
-            PartKind::Hdu => 0,
+            // 配列ごとに形が違うので、面の番号は持ち越さない。
+            PartKind::Hdu | PartKind::Array => 0,
         };
         let bytes = match std::fs::read(&file) {
             Ok(b) => b,
@@ -717,6 +718,7 @@ impl VwApp {
         match kind {
             PartKind::Variable => self.netcdf_choices.set(&bytes, part.name.as_str()),
             PartKind::Hdu => self.fits_choices.set(&bytes, part.index),
+            PartKind::Array => self.asdf_choices.set(&bytes, part.name.as_str()),
         }
         self.log.info(format!(
             "{} {} in {}",
@@ -803,7 +805,13 @@ impl VwApp {
         let fits = &self.settings().fits;
         let black_white = match (choice.window, choice.black_white) {
             (Some((black, white)), _) => BlackWhite::Values { black, white },
-            (None, BlackWhite::File) if applied.kind == crate::colormap::Kind::Fits => {
+            // ASDF は FITS の黒と白の決め方を使う。
+            (None, BlackWhite::File)
+                if matches!(
+                    applied.kind,
+                    crate::colormap::Kind::Fits | crate::colormap::Kind::Asdf
+                ) =>
+            {
                 stretch_look(fits.stretch, fits.low_percent, fits.high_percent)
             }
             (None, BlackWhite::File) if applied.kind == crate::colormap::Kind::Netcdf => {
@@ -1745,6 +1753,8 @@ pub(super) enum PartKind {
     Variable,
     /// FITS の画像の HDU。
     Hdu,
+    /// ASDF のツリーの配列。
+    Array,
 }
 
 /// ファイルの中で見られるもの 1 つ。
@@ -1760,6 +1770,7 @@ impl PartKind {
         match plugin {
             vw_netcdf::NAME => Some(Self::Variable),
             vw_fits::NAME => Some(Self::Hdu),
+            vw_asdf::NAME => Some(Self::Array),
             _ => None,
         }
     }
@@ -1769,6 +1780,7 @@ impl PartKind {
         match self {
             Self::Variable => vw_netcdf::GROUP,
             Self::Hdu => vw_fits::GROUP,
+            Self::Array => vw_asdf::GROUP,
         }
     }
 
@@ -1776,6 +1788,7 @@ impl PartKind {
         match self {
             Self::Variable => vw_netcdf::VARIABLE,
             Self::Hdu => vw_fits::HDU,
+            Self::Array => vw_asdf::ARRAY,
         }
     }
 
@@ -1784,6 +1797,7 @@ impl PartKind {
         match self {
             Self::Variable => vw_netcdf::VARIABLES_GROUP,
             Self::Hdu => vw_fits::PARTS_GROUP,
+            Self::Array => vw_asdf::ARRAYS_GROUP,
         }
     }
 
@@ -1792,6 +1806,7 @@ impl PartKind {
         match self {
             Self::Variable => "Variable",
             Self::Hdu => "HDU",
+            Self::Array => "Array",
         }
     }
 
@@ -1799,6 +1814,7 @@ impl PartKind {
         match self {
             Self::Variable => "NetCDF variable",
             Self::Hdu => "FITS HDU",
+            Self::Array => "ASDF array",
         }
     }
 
@@ -1818,6 +1834,14 @@ impl PartKind {
                     name: p.name,
                     index: p.index,
                     planes: p.planes,
+                })
+                .collect(),
+            Self::Array => vw_asdf::arrays(bytes)?
+                .into_iter()
+                .map(|a| Part {
+                    planes: a.planes(),
+                    name: a.path,
+                    index: 0,
                 })
                 .collect(),
         })
