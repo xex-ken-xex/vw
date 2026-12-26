@@ -425,7 +425,7 @@ mod platform {
                 .ok()?;
             let mode = resources.modes.iter().find(|m| m.id == crtc.mode)?;
             let dots = f32::from(mode.htotal) * f32::from(mode.vtotal);
-            (dots > 0.0).then(|| mode.dot_clock as f32 / dots)
+            (dots > 0.0).then_some(mode.dot_clock as f32 / dots)
         };
         let Ok(reply) = conn
             .randr_get_monitors(root, true)

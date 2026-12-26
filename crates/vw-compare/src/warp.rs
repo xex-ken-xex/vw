@@ -21,7 +21,7 @@ impl Homography {
     /// 写した点。無限遠より向こう（3 つめが 0 以下）なら `None`。
     pub fn apply(&self, [x, y]: [f64; 2]) -> Option<[f64; 2]> {
         let [u, v, w] = apply3(&self.0, [x, y, 1.0]);
-        (w > 1e-12 && w.is_finite()).then(|| [u / w, v / w])
+        (w > 1e-12 && w.is_finite()).then_some([u / w, v / w])
     }
 
     pub fn inverse(&self) -> Option<Homography> {

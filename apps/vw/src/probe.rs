@@ -496,7 +496,7 @@ mod tests {
 
     impl SkyMap for Orion {
         fn at(&self, x: f64, y: f64) -> Option<[f64; 2]> {
-            (x < 10.0).then(|| [83.82 - x / 3600.0, -5.39 - y / 3600.0])
+            (x < 10.0).then_some([83.82 - x / 3600.0, -5.39 - y / 3600.0])
         }
     }
 

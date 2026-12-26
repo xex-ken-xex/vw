@@ -455,7 +455,7 @@ fn position_in(index: &[f64], value: f64) -> Option<f64> {
     (0..n - 1).find_map(|k| {
         let (a, b) = (index[k], index[k + 1]);
         let inside = (a <= value && value <= b) || (b <= value && value <= a);
-        (inside && a != b).then(|| k as f64 + 1.0 + (value - a) / (b - a))
+        (inside && a != b).then_some(k as f64 + 1.0 + (value - a) / (b - a))
     })
 }
 
