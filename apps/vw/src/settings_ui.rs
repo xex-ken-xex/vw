@@ -4649,256 +4649,6 @@ fn capture(
     (Capture::Waiting, None)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use eframe::egui::{Key, Modifiers};
-
-    fn press(key: Key, modifiers: Modifiers) -> Event {
-        Event::Key {
-            key,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers,
-        }
-    }
-
-    #[test]
-    fn empty_query_matches_everything() {
-        assert!(matches("", &["Theme"]));
-        assert!(matches("   ", &[]));
-    }
-
-    #[test]
-    fn query_is_case_insensitive() {
-        assert!(matches("THEME", &["appearance.theme"]));
-    }
-
-    #[test]
-    fn every_word_must_be_found_somewhere() {
-        let texts = ["Theme", "Follow the OS dark/light setting"];
-        assert!(matches("theme dark", &texts));
-        assert!(!matches("theme zoom", &texts));
-    }
-
-    #[test]
-    fn japanese_text_is_searchable() {
-        assert!(matches("テーマ", &["Theme", "テーマ"]));
-    }
-
-    #[test]
-    fn every_setting_has_japanese_title_and_description() {
-        for i in ITEMS {
-            assert_ne!(tr(Language::Japanese, i.title), i.title);
-            assert_ne!(tr(Language::Japanese, i.description), i.description);
-        }
-        for s in Section::ALL {
-            assert_ne!(tr(Language::Japanese, s.title()), s.title());
-        }
-    }
-
-    #[test]
-    fn setting_keys_are_unique() {
-        for (n, i) in ITEMS.iter().enumerate() {
-            assert!(!ITEMS[..n].iter().any(|j| j.key == i.key), "{}", i.key);
-        }
-    }
-
-    #[test]
-    fn every_saved_setting_has_an_item_or_is_listed_as_hidden() {
-        // 項目の一覧（ITEMS）の外で画面に出すもの。keys はキーの節が Action::ALL から並べ、
-        // 送り先の表は DICOM の節が自分で描く。
-        const HIDDEN: &[&str] = &["keys", "dicom_send.destinations"];
-        // 1 つの項目の widget が、鍵の名前の値と一緒に変えるもの。
-        const SHARED: &[(&str, &[&str])] = &[
-            ("slot_bar.top", &["slot_bar.bottom"]),
-            ("wall_bar.left", &["wall_bar.right"]),
-            ("check.clipping_high", &["check.clipping_low"]),
-            ("check.peaking_threshold", &["check.peaking_dim"]),
-            (
-                "check.auto_stretch_background",
-                &["check.auto_stretch_shadows", "check.auto_stretch_linked"],
-            ),
-            (
-                "subframes.fwhm_ratio",
-                &[
-                    "subframes.eccentricity",
-                    "subframes.stars_ratio",
-                    "subframes.background_sigmas",
-                ],
-            ),
-        ];
-        for (item, _) in SHARED {
-            assert!(ITEMS.iter().any(|i| i.key == *item), "{item}");
-        }
-        let toml = Settings::default().to_toml();
-        let mut table = String::new();
-        let mut missing = Vec::new();
-        for line in toml.lines() {
-            let line = line.trim();
-            if let Some(t) = line.strip_prefix("[[").or_else(|| line.strip_prefix('[')) {
-                table = t.trim_end_matches(']').to_owned();
-                continue;
-            }
-            let Some((key, _)) = line.split_once(" = ") else {
-                continue;
-            };
-            let full = format!("{table}.{key}");
-            let covered = |k: &str| full == k || full.starts_with(&format!("{k}.")) || table == k;
-            let shared = SHARED.iter().flat_map(|(_, keys)| keys.iter());
-            if !ITEMS.iter().any(|i| covered(i.key))
-                && !HIDDEN.iter().chain(shared).any(|k| covered(k))
-            {
-                missing.push(full);
-            }
-        }
-        assert!(missing.is_empty(), "no settings item for: {missing:?}");
-    }
-
-    #[test]
-    fn setting_keys_point_at_real_toml_entries() {
-        let toml = Settings::default().to_toml();
-        for i in ITEMS.iter().filter(|i| i.key != UNTIL_RESTART) {
-            let (table, field) = i.key.rsplit_once('.').unwrap();
-            // 表の配列（検索のグループなど）は `[[table.field]]`、入れ子の表（判定の閾値）は
-            // `[table.field]` の見出しで書かれる。
-            let as_value =
-                toml.contains(&format!("[{table}]")) && toml.contains(&format!("{field} = "));
-            let as_tables = toml.contains(&format!("[[{}]]", i.key));
-            let as_table = toml.contains(&format!("[{}]", i.key));
-            assert!(as_value || as_tables || as_table, "{}", i.key);
-        }
-    }
-
-    #[test]
-    fn capture_waits_until_a_key_arrives() {
-        let mut map = Keymap::default();
-        let (c, n) = capture(
-            Action::NewSlot,
-            &[Event::Text("x".into())],
-            &mut map,
-            Os::Linux,
-        );
-        assert_eq!((c, n), (Capture::Waiting, None));
-    }
-
-    #[test]
-    fn captured_key_is_assigned() {
-        let mut map = Keymap::default();
-        let (c, n) = capture(
-            Action::NewSlot,
-            &[press(Key::Insert, Modifiers::NONE)],
-            &mut map,
-            Os::Linux,
-        );
-        assert_eq!((c, n), (Capture::Done, None));
-        assert!(
-            map.keys(Action::NewSlot)
-                .contains(&KeyCombo::plain(Key::Insert))
-        );
-    }
-
-    #[test]
-    fn modifiers_are_captured_with_the_key() {
-        let mut map = Keymap::default();
-        let mods = Modifiers {
-            ctrl: true,
-            shift: true,
-            ..Modifiers::NONE
-        };
-        capture(Action::NewSlot, &[press(Key::O, mods)], &mut map, Os::Linux);
-        assert!(
-            map.keys(Action::NewSlot)
-                .contains(&"Ctrl+Shift+O".parse().unwrap())
-        );
-    }
-
-    #[test]
-    fn pressing_only_a_modifier_keeps_waiting() {
-        let mut map = Keymap::default();
-        let events = [
-            press(Key::ControlLeft, Modifiers::CTRL),
-            press(Key::AltLeft, Modifiers::ALT),
-        ];
-        let (c, n) = capture(Action::NewSlot, &events, &mut map, Os::Linux);
-        assert_eq!((c, n), (Capture::Waiting, None));
-    }
-
-    #[test]
-    fn modifier_then_key_assigns_the_combination() {
-        let mut map = Keymap::default();
-        let events = [
-            press(Key::AltLeft, Modifiers::ALT),
-            press(Key::F4, Modifiers::ALT),
-        ];
-        let (c, n) = capture(Action::NewSlot, &events, &mut map, Os::Linux);
-        assert_eq!(
-            (c, n),
-            (Capture::Done, Some(Notice::OsReserved("Close window")))
-        );
-    }
-
-    #[test]
-    fn escape_cancels_without_assigning() {
-        let mut map = Keymap::default();
-        let (c, _) = capture(
-            Action::NewSlot,
-            &[press(Key::Escape, Modifiers::NONE)],
-            &mut map,
-            Os::Linux,
-        );
-        assert_eq!(c, Capture::Cancelled);
-        assert_eq!(map, Keymap::default());
-    }
-
-    #[test]
-    fn escape_with_modifier_can_be_assigned() {
-        let mut map = Keymap::default();
-        let (c, _) = capture(
-            Action::NewSlot,
-            &[press(Key::Escape, Modifiers::SHIFT)],
-            &mut map,
-            Os::Linux,
-        );
-        assert_eq!(c, Capture::Done);
-    }
-
-    #[test]
-    fn key_used_elsewhere_is_rejected_with_its_owner() {
-        let mut map = Keymap::default();
-        let (c, n) = capture(
-            Action::NewSlot,
-            &[press(Key::ArrowRight, Modifiers::NONE)],
-            &mut map,
-            Os::Linux,
-        );
-        assert_eq!(c, Capture::Rejected);
-        assert_eq!(n, Some(Notice::Refused(Refusal::UsedBy(Action::NextImage))));
-        assert_eq!(map, Keymap::default());
-    }
-
-    #[test]
-    fn os_key_is_assigned_with_a_warning() {
-        let mut map = Keymap::default();
-        let (c, n) = capture(
-            Action::NewSlot,
-            &[press(Key::F4, Modifiers::ALT)],
-            &mut map,
-            Os::Windows,
-        );
-        assert_eq!(c, Capture::Done);
-        assert_eq!(n, Some(Notice::OsReserved("Close window")));
-    }
-
-    #[test]
-    fn clipboard_shortcut_cannot_be_assigned() {
-        let mut map = Keymap::default();
-        let (c, n) = capture(Action::NewSlot, &[Event::Copy], &mut map, Os::Linux);
-        assert_eq!((c, n), (Capture::Rejected, Some(Notice::Clipboard)));
-    }
-}
-
 /// 送信先の表の 1 行。入力の途中（正しくない値）も持てるよう、設定とは別に持つ。
 #[derive(Clone)]
 struct Row {
@@ -5293,5 +5043,255 @@ impl SendApps {
                 out.changed = true;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::{Key, Modifiers};
+
+    fn press(key: Key, modifiers: Modifiers) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn empty_query_matches_everything() {
+        assert!(matches("", &["Theme"]));
+        assert!(matches("   ", &[]));
+    }
+
+    #[test]
+    fn query_is_case_insensitive() {
+        assert!(matches("THEME", &["appearance.theme"]));
+    }
+
+    #[test]
+    fn every_word_must_be_found_somewhere() {
+        let texts = ["Theme", "Follow the OS dark/light setting"];
+        assert!(matches("theme dark", &texts));
+        assert!(!matches("theme zoom", &texts));
+    }
+
+    #[test]
+    fn japanese_text_is_searchable() {
+        assert!(matches("テーマ", &["Theme", "テーマ"]));
+    }
+
+    #[test]
+    fn every_setting_has_japanese_title_and_description() {
+        for i in ITEMS {
+            assert_ne!(tr(Language::Japanese, i.title), i.title);
+            assert_ne!(tr(Language::Japanese, i.description), i.description);
+        }
+        for s in Section::ALL {
+            assert_ne!(tr(Language::Japanese, s.title()), s.title());
+        }
+    }
+
+    #[test]
+    fn setting_keys_are_unique() {
+        for (n, i) in ITEMS.iter().enumerate() {
+            assert!(!ITEMS[..n].iter().any(|j| j.key == i.key), "{}", i.key);
+        }
+    }
+
+    #[test]
+    fn every_saved_setting_has_an_item_or_is_listed_as_hidden() {
+        // 項目の一覧（ITEMS）の外で画面に出すもの。keys はキーの節が Action::ALL から並べ、
+        // 送り先の表は DICOM の節が自分で描く。
+        const HIDDEN: &[&str] = &["keys", "dicom_send.destinations"];
+        // 1 つの項目の widget が、鍵の名前の値と一緒に変えるもの。
+        const SHARED: &[(&str, &[&str])] = &[
+            ("slot_bar.top", &["slot_bar.bottom"]),
+            ("wall_bar.left", &["wall_bar.right"]),
+            ("check.clipping_high", &["check.clipping_low"]),
+            ("check.peaking_threshold", &["check.peaking_dim"]),
+            (
+                "check.auto_stretch_background",
+                &["check.auto_stretch_shadows", "check.auto_stretch_linked"],
+            ),
+            (
+                "subframes.fwhm_ratio",
+                &[
+                    "subframes.eccentricity",
+                    "subframes.stars_ratio",
+                    "subframes.background_sigmas",
+                ],
+            ),
+        ];
+        for (item, _) in SHARED {
+            assert!(ITEMS.iter().any(|i| i.key == *item), "{item}");
+        }
+        let toml = Settings::default().to_toml();
+        let mut table = String::new();
+        let mut missing = Vec::new();
+        for line in toml.lines() {
+            let line = line.trim();
+            if let Some(t) = line.strip_prefix("[[").or_else(|| line.strip_prefix('[')) {
+                table = t.trim_end_matches(']').to_owned();
+                continue;
+            }
+            let Some((key, _)) = line.split_once(" = ") else {
+                continue;
+            };
+            let full = format!("{table}.{key}");
+            let covered = |k: &str| full == k || full.starts_with(&format!("{k}.")) || table == k;
+            let shared = SHARED.iter().flat_map(|(_, keys)| keys.iter());
+            if !ITEMS.iter().any(|i| covered(i.key))
+                && !HIDDEN.iter().chain(shared).any(|k| covered(k))
+            {
+                missing.push(full);
+            }
+        }
+        assert!(missing.is_empty(), "no settings item for: {missing:?}");
+    }
+
+    #[test]
+    fn setting_keys_point_at_real_toml_entries() {
+        let toml = Settings::default().to_toml();
+        for i in ITEMS.iter().filter(|i| i.key != UNTIL_RESTART) {
+            let (table, field) = i.key.rsplit_once('.').unwrap();
+            // 表の配列（検索のグループなど）は `[[table.field]]`、入れ子の表（判定の閾値）は
+            // `[table.field]` の見出しで書かれる。
+            let as_value =
+                toml.contains(&format!("[{table}]")) && toml.contains(&format!("{field} = "));
+            let as_tables = toml.contains(&format!("[[{}]]", i.key));
+            let as_table = toml.contains(&format!("[{}]", i.key));
+            assert!(as_value || as_tables || as_table, "{}", i.key);
+        }
+    }
+
+    #[test]
+    fn capture_waits_until_a_key_arrives() {
+        let mut map = Keymap::default();
+        let (c, n) = capture(
+            Action::NewSlot,
+            &[Event::Text("x".into())],
+            &mut map,
+            Os::Linux,
+        );
+        assert_eq!((c, n), (Capture::Waiting, None));
+    }
+
+    #[test]
+    fn captured_key_is_assigned() {
+        let mut map = Keymap::default();
+        let (c, n) = capture(
+            Action::NewSlot,
+            &[press(Key::Insert, Modifiers::NONE)],
+            &mut map,
+            Os::Linux,
+        );
+        assert_eq!((c, n), (Capture::Done, None));
+        assert!(
+            map.keys(Action::NewSlot)
+                .contains(&KeyCombo::plain(Key::Insert))
+        );
+    }
+
+    #[test]
+    fn modifiers_are_captured_with_the_key() {
+        let mut map = Keymap::default();
+        let mods = Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Modifiers::NONE
+        };
+        capture(Action::NewSlot, &[press(Key::O, mods)], &mut map, Os::Linux);
+        assert!(
+            map.keys(Action::NewSlot)
+                .contains(&"Ctrl+Shift+O".parse().unwrap())
+        );
+    }
+
+    #[test]
+    fn pressing_only_a_modifier_keeps_waiting() {
+        let mut map = Keymap::default();
+        let events = [
+            press(Key::ControlLeft, Modifiers::CTRL),
+            press(Key::AltLeft, Modifiers::ALT),
+        ];
+        let (c, n) = capture(Action::NewSlot, &events, &mut map, Os::Linux);
+        assert_eq!((c, n), (Capture::Waiting, None));
+    }
+
+    #[test]
+    fn modifier_then_key_assigns_the_combination() {
+        let mut map = Keymap::default();
+        let events = [
+            press(Key::AltLeft, Modifiers::ALT),
+            press(Key::F4, Modifiers::ALT),
+        ];
+        let (c, n) = capture(Action::NewSlot, &events, &mut map, Os::Linux);
+        assert_eq!(
+            (c, n),
+            (Capture::Done, Some(Notice::OsReserved("Close window")))
+        );
+    }
+
+    #[test]
+    fn escape_cancels_without_assigning() {
+        let mut map = Keymap::default();
+        let (c, _) = capture(
+            Action::NewSlot,
+            &[press(Key::Escape, Modifiers::NONE)],
+            &mut map,
+            Os::Linux,
+        );
+        assert_eq!(c, Capture::Cancelled);
+        assert_eq!(map, Keymap::default());
+    }
+
+    #[test]
+    fn escape_with_modifier_can_be_assigned() {
+        let mut map = Keymap::default();
+        let (c, _) = capture(
+            Action::NewSlot,
+            &[press(Key::Escape, Modifiers::SHIFT)],
+            &mut map,
+            Os::Linux,
+        );
+        assert_eq!(c, Capture::Done);
+    }
+
+    #[test]
+    fn key_used_elsewhere_is_rejected_with_its_owner() {
+        let mut map = Keymap::default();
+        let (c, n) = capture(
+            Action::NewSlot,
+            &[press(Key::ArrowRight, Modifiers::NONE)],
+            &mut map,
+            Os::Linux,
+        );
+        assert_eq!(c, Capture::Rejected);
+        assert_eq!(n, Some(Notice::Refused(Refusal::UsedBy(Action::NextImage))));
+        assert_eq!(map, Keymap::default());
+    }
+
+    #[test]
+    fn os_key_is_assigned_with_a_warning() {
+        let mut map = Keymap::default();
+        let (c, n) = capture(
+            Action::NewSlot,
+            &[press(Key::F4, Modifiers::ALT)],
+            &mut map,
+            Os::Windows,
+        );
+        assert_eq!(c, Capture::Done);
+        assert_eq!(n, Some(Notice::OsReserved("Close window")));
+    }
+
+    #[test]
+    fn clipboard_shortcut_cannot_be_assigned() {
+        let mut map = Keymap::default();
+        let (c, n) = capture(Action::NewSlot, &[Event::Copy], &mut map, Os::Linux);
+        assert_eq!((c, n), (Capture::Rejected, Some(Notice::Clipboard)));
     }
 }

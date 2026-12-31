@@ -289,7 +289,7 @@ mod platform {
                     String::new()
                 },
                 refresh_hz: (rate.Denominator != 0)
-                    .then(|| rate.Numerator as f32 / rate.Denominator as f32),
+                    .then_some(rate.Numerator as f32 / rate.Denominator as f32),
                 signal_bits: colored
                     .then_some(color.bitsPerColorChannel)
                     .filter(|&b| b > 0),
@@ -425,7 +425,7 @@ mod platform {
                 .ok()?;
             let mode = resources.modes.iter().find(|m| m.id == crtc.mode)?;
             let dots = f32::from(mode.htotal) * f32::from(mode.vtotal);
-            (dots > 0.0).then(|| mode.dot_clock as f32 / dots)
+            (dots > 0.0).then_some(mode.dot_clock as f32 / dots)
         };
         let Ok(reply) = conn
             .randr_get_monitors(root, true)
