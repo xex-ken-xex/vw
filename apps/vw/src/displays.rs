@@ -289,7 +289,7 @@ mod platform {
                     String::new()
                 },
                 refresh_hz: (rate.Denominator != 0)
-                    .then(|| rate.Numerator as f32 / rate.Denominator as f32),
+                    .then_some(rate.Numerator as f32 / rate.Denominator as f32),
                 signal_bits: colored
                     .then_some(color.bitsPerColorChannel)
                     .filter(|&b| b > 0),
