@@ -985,7 +985,7 @@ fn means(pa: &Piece, pb: &Piece, implied: &Affine) -> Option<(f64, f64, usize)> 
             }
         }
     }
-    (n >= 16).then(|| (sa / n as f64, sb / n as f64, n))
+    (n >= 16).then_some((sa / n as f64, sb / n as f64, n))
 }
 
 /// 重なった所の混ぜ方。
